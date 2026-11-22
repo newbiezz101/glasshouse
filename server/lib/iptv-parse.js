@@ -180,7 +180,11 @@ M3uReader.prototype.line = function (line) {
     if (/user-agent|referer|referrer|origin|cookie/i.test(url.slice(bar))) e.headers = true;
     url = url.slice(0, bar);
   }
-  if (!/^(https?|rtmp|rtsp|udp|rtp|mms):\/\//i.test(url)) { this.dropped++; return; }
+  var broker = /^glasshouse-widevine:\/\/(m[0-9a-f]{12})$/.exec(t);
+  if (broker) {
+    e.brokerKey = broker[1];
+    e.drm = true;
+  } else if (!/^(https?|rtmp|rtsp|udp|rtp|mms):\/\//i.test(url)) { this.dropped++; return; }
   if (NOT_LIVE.test(url) || NOT_LIVE_EXT.test(url)) { this.dropped++; return; }
   if (!/^https?:\/\//i.test(url)) e.unsupported = true;
   e.url = url;
@@ -540,6 +544,8 @@ function newKey() { return 'm' + crypto.randomBytes(6).toString('hex'); }
  * exactly one old key and exactly one new entry (a token rotated on a single
  * channel); otherwise a new key. Two entries whose URLs differ only in a
  * token keep two keys, and when both rotate at once neither is guessed.
+ * A brokerKey authorized by the server keeps that key across a URL change.
+ * A conflicting claim fails the refresh so the last snapshot stays published.
  */
 function carryKeys(old, fresh, makeKey) {
   makeKey = makeKey || newKey;
@@ -552,9 +558,18 @@ function carryKeys(old, fresh, makeKey) {
   fresh.forEach(function (f) { newHints[f.hint] = (newHints[f.hint] || 0) + 1; });
   var keys = new Array(fresh.length), pending = [];
   fresh.forEach(function (f, i) {
+    if (f.brokerKey) return;
     var k = byDigest.hasOwnProperty(f.digest) ? byDigest[f.digest] : null;
     if (k && !used[k]) { keys[i] = k; used[k] = true; } else pending.push(i);
   });
+  var conflict = fresh.some(function (f, i) {
+    if (!f.brokerKey) return false;
+    if (used[f.brokerKey]) return true;
+    keys[i] = f.brokerKey;
+    used[f.brokerKey] = true;
+    return false;
+  });
+  if (conflict) return null;
   pending.forEach(function (i) {
     var f = fresh[i], olds = oldHints[f.hint];
     if (olds && olds.length === 1 && newHints[f.hint] === 1 && !used[olds[0]]) {

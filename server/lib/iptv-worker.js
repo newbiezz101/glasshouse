@@ -459,6 +459,8 @@ function readM3uFeeds(feeds, kind, cb, extraMeta) {
   var entriesFile = path.join(tmp, 'entries.tmp');
   var w = new Writer(entriesFile);
   var fresh = [];
+  var brokerKeys = {};
+  (job.brokerKeys || []).forEach(function (key) { brokerKeys[key] = true; });
   var dupeCount = {};
   var guides = [];
   var count = 0, dropped = 0, sawHeader = false, nextFeed = 0;
@@ -471,8 +473,8 @@ function readM3uFeeds(feeds, kind, cb, extraMeta) {
       if (feed.fix && feed.fix(e) === false) return;
       var dupeId = parse.sha1([e.name, e.group, e.tvgId].join('\u0001')).slice(0, 16);
       var ord = dupeCount[dupeId] = (dupeCount[dupeId] || 0) + 1;
-      var digest = parse.urlDigest(e.url), hint = parse.entryHint(e);
-      fresh.push({ digest: digest, hint: hint });
+      var digest = parse.urlDigest(e.url), hint = e.brokerKey ? digest : parse.entryHint(e);
+      fresh.push({ digest: digest, hint: hint, brokerKey: brokerKeys[e.brokerKey] ? e.brokerKey : undefined });
       w.line([digest, hint, dupeId, ord, parse.cell(e.group, 120), parse.cell(e.name, 200), parse.cell(e.number, 12), parse.cell(e.tvgId, 200),
         parse.safeDerivedUrl(e.logo) ? e.logo.replace(/\t/g, '') : '', (e.headers ? 'h' : '') + (e.drm ? 'd' : '') + (e.unsupported ? 'u' : ''),
         e.shift || '', e.url.replace(/[\t\n]/g, '')].join('\t'));
@@ -503,6 +505,7 @@ function readM3uFeeds(feeds, kind, cb, extraMeta) {
       });
     }
     var keys = parse.carryKeys(old, fresh);
+    if (!keys) return cb(fail('format', { detail: 'conflicting-widevine-key' }));
     old = null;
     fresh = null;
     var index = new Writer(path.join(tmp, 'index.tsv'));

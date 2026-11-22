@@ -45,7 +45,9 @@ function fakeVideo() {
 
 var timers = [];
 var wall = fakeVideo(), preview = fakeVideo(), caption = { textContent: 'Above the bay' };
+var windowMock = { homeDrm: { holdingVideo: function () { return false; } } };
 var run = sandbox({
+  window: windowMock,
   wall: wall, preview: preview, caption: caption,
   wallChoice: 'video', wallVideoNeedsRestart: false, walls: 0,
   setTimeout: function (fn) { timers.push(fn); }
@@ -102,7 +104,7 @@ var noteStart = src.indexOf('  function noteWallVideoOutput(onScreen) {');
 var noteEnd = src.indexOf('\n  }\n', noteStart);
 assert.ok(noteStart !== -1, 'noteWallVideoOutput is in home.html');
 var outPreview = fakeVideo();
-var runOut = sandbox({ preview: outPreview, wallVideoPlaying: true, wallVideoOffScreen: 0, wallVideoNeedsRestart: false,
+var runOut = sandbox({ window: windowMock, preview: outPreview, wallVideoPlaying: true, wallVideoOffScreen: 0, wallVideoNeedsRestart: false,
   document: { documentElement: { classList: { contains: function () { return false; } } } } },
   'var tilePreview = { gen: 0, opening: null };' +
   'function $() { return preview; }' + src.slice(start, src.indexOf('  function unloadWallVideo')) +

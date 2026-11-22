@@ -560,6 +560,9 @@ fi
   if [ -x /var/lib/tvweb/tvwebctl ]; then
     /var/lib/tvweb/tvwebctl start
   else
+    if [ -z "${NODE_EXTRA_CA_CERTS+x}" ] && [ -f /var/lib/tvweb/broker-lan.crt ] && [ -r /var/lib/tvweb/broker-lan.crt ]; then
+      export NODE_EXTRA_CA_CERTS=/var/lib/tvweb/broker-lan.crt
+    fi
     setsid /usr/bin/node /var/lib/tvweb/tvweb.js \
       > /var/lib/tvweb/tvweb.log 2>&1 &
   fi

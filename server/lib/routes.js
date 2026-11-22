@@ -1520,7 +1520,10 @@ function handleIptvRoute(req, res, u, pathname) {
     if (pathname === '/api/iptv/browse') {
       return iptvModule.browse(String(qs.pl || ''), qs.group === undefined ? null : String(qs.group), +qs.page || 0, reply, +qs.size || 0);
     }
-    if (pathname === '/api/iptv/lineup') return reply(iptvModule.lineup());
+    if (pathname === '/api/iptv/lineup') return reply(iptvModule.lineup(qs.home === '1' && fromTV(req)));
+    if (pathname === '/api/iptv/provider-media' && fromTV(req) && iptvModule.providerMockEnabled()) {
+      return pipeIptvFile(req, res, path.join(__dirname, '../fixtures/iptv-provider-mock.mp4'), 'video/mp4');
+    }
     if (pathname === '/api/iptv/search') return iptvModule.search(String(qs.pl || ''), String(qs.q || ''), String(qs.group || ''), reply);
     if (pathname === '/api/iptv/guide') {
       var nn = iptvModule.nowNext();
@@ -1544,7 +1547,7 @@ function handleIptvRoute(req, res, u, pathname) {
         if (!stream) return send(res, 404, JSON.stringify({ ok: false, error: 'no-stream' }));
         res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
         res.end(JSON.stringify({ ok: true, url: stream.url, format: stream.format, account: stream.account, maxConnections: stream.maxConnections,
-          switchable: stream.switchable, timeshift: stream.timeshift === true }));
+          switchable: stream.switchable, timeshift: stream.timeshift === true, drm: stream.drm }));
       });
     }
     if (pathname === '/api/iptv/relay') {
@@ -1564,6 +1567,19 @@ function handleIptvRoute(req, res, u, pathname) {
     }
     // A lineup edit can name up to 2,000 channels with their names and groups.
     return readJsonBody(req, res, function (body) {
+      if (pathname === '/api/iptv/provider' && fromTV(req) && iptvModule.providerMockEnabled()) {
+        var finished = false;
+        res.on('close', function () {
+          if (finished || body.action !== 'open') return;
+          finished = true;
+          iptvModule.providerAction({ action: 'close', id: body.id }, function () {});
+        });
+        return iptvModule.providerAction(body, function (result) {
+          if (finished) return;
+          finished = true;
+          reply(result);
+        });
+      }
       if (pathname === '/api/iptv/playlists') return iptvModule.playlistsAction(body, reply);
       if (pathname === '/api/iptv/selection') return iptvModule.setSelection(body, reply);
       if (pathname === '/api/iptv/lineup') return iptvModule.setLineup(body, reply);
@@ -1699,7 +1715,7 @@ function handleRequest(req, res) {
     // longer has, or miss text it now does.
     // So is the script a custom launcher is given: a launcher written for a
     // newer one calls what an older copy lacks, and the playlist order Home calls.
-    var fresh = ext === '.html' || ext === '.json' || /(^|\/)(i18n|home-kit|video-order)\.js$/.test(file);
+    var fresh = ext === '.html' || ext === '.json' || /(^|\/)(i18n|home-kit|home-drm|video-order)\.js$/.test(file);
     var cacheHdr = fresh ? 'no-cache' : 'public, max-age=86400';
     var respondWithEntry = function (entry) {
       var etag = '"' + (displayVersionStr || '1') + '-' + entry.raw.length.toString(16) + '"';

@@ -812,6 +812,7 @@ body.no-slide #recents,body.no-slide #finder,body.no-slide #folder,body.no-slide
 <script src="/assets/i18n.js"></script>
 <script src="/assets/devicons.js"></script>
 <script src="/assets/video-order.js"></script>
+<script src="/assets/home-drm.js?v=2"></script>
 <script>
 /*
  * Glasshouse Home's view. Everything comes from /api/home/*: the layout shared
@@ -968,9 +969,10 @@ body.no-slide #recents,body.no-slide #finder,body.no-slide #folder,body.no-slide
     };
     x.onerror = x.ontimeout = function () { cb(null, 0); };
     x.send(body === null ? null : JSON.stringify(body));
+    return x;
   }
   function getJson(url, cb) { request('GET', url + (url.indexOf('?') === -1 ? '?' : '&') + 't=' + Date.now(), null, cb); }
-  function postJson(url, body, cb) { request('POST', url, body || {}, cb || function () {}); }
+  function postJson(url, body, cb) { return request('POST', url, body || {}, cb || function () {}); }
 
   // ---------------------------------------------------------------- stage
 
@@ -1018,7 +1020,7 @@ body.no-slide #recents,body.no-slide #finder,body.no-slide #folder,body.no-slide
     if (kind === 'rec') return state.arranging ? out : recCards();
     (data.order[kind] || []).forEach(function (id) {
       var it = byId(kind, id);
-      if (it && (state.arranging || (!hidden(kind, id) && !inFolder(kind, id))) && !leftOut(kind, it)) out.push(it);
+      if (it && (state.arranging ? !it.provider : (!hidden(kind, id) && !inFolder(kind, id))) && !leftOut(kind, it)) out.push(it);
     });
     if (kind === 'app' && !state.arranging) {
       var inside = folderItems();
@@ -1030,6 +1032,7 @@ body.no-slide #recents,body.no-slide #finder,body.no-slide #folder,body.no-slide
     } else if (kind === 'iptv' && (out.length || hasLineup) && !state.arranging) {
       out.push({ id: GUIDE_TILE, guide: true, name: t('home.tv.guide', 'IPTV Guide') });
     }
+    if (kind === 'iptv' && !state.arranging) out = out.concat(data.externalChannels || []);
     return out;
   }
   // The folder's apps, in the Apps row's order.
@@ -1136,8 +1139,9 @@ body.no-slide #recents,body.no-slide #finder,body.no-slide #folder,body.no-slide
 
   // The row's heading: how many, from where, or why the list is old.
   function tvNote(list) {
-    var st = data.iptvStatus || {}, n = list.filter(function (it) { return !it.add && !it.guide; }).length;
-    if (!data.sources.iptv) return t('home.tv.rowNone', 'Add your IPTV playlist on the dashboard’s Home tab');
+    var st = data.iptvStatus || {}, n = list.filter(function (it) { return !it.add && !it.guide && !it.external && !it.provider; }).length;
+    if (!data.sources.iptv) return list.some(function (it) { return it.external || it.provider; }) ? '' :
+      t('home.tv.rowNone', 'Add your IPTV playlist on the dashboard’s Home tab');
     if (st.state === 'login') return t('home.tv.rowLogin', '{name} refused the login: check it on the dashboard', { name: st.label || '' });
     if (st.state === 'failed') {
       return st.since ? t('home.tv.rowFailedSince', 'Couldn’t reach {name}, showing the list from {date}', { name: st.label || '', date: shortDate(st.since) })
@@ -2102,7 +2106,7 @@ body.no-slide #recents,body.no-slide #finder,body.no-slide #folder,body.no-slide
     var kind = rowKey(), it = items(kind)[colOf(kind)];
     if (!it) return;
     if (it.folder) return openFolder();
-    if (kind === 'iptv') {
+    if (kind === 'iptv' && !it.external) {
       if (it.add) return openAdder();
       if (it.guide) return openGuide(null);
       var bad = tvUnplayable(it);
@@ -2114,14 +2118,18 @@ body.no-slide #recents,body.no-slide #finder,body.no-slide #folder,body.no-slide
     stopPreview();
     if (preview) tilePreview.opened = preview.key;
     fadeThenOpen(it.overlay === true, function (done) {
-      postJson('/api/home/open', { kind: kind, id: it.id }, function (r) {
-        done(!!(r && r.ok));
-        if (!r || !r.ok) {
-          if (preview && tilePreview.opened === preview.key) tilePreview.opened = null;
-          followPreview();
-          toast(t('home.openFailed', 'That did not open'), r && r.error);
-        }
-      });
+      function openTile() {
+        postJson('/api/home/open', { kind: it.external ? 'external' : kind, id: it.id }, function (r) {
+          done(!!(r && r.ok));
+          if (!r || !r.ok) {
+            if (preview && tilePreview.opened === preview.key) tilePreview.opened = null;
+            followPreview();
+            toast(t('home.openFailed', 'That did not open'), r && r.error);
+          }
+        });
+      }
+      if (it.external) window.homeDrm.afterRelease(openTile);
+      else openTile();
     });
   }
 
@@ -2304,7 +2312,7 @@ body.no-slide #recents,body.no-slide #finder,body.no-slide #folder,body.no-slide
       return ch && ch.id && !hidden('dev', it.id) ? { key: 'ch' + ch.id, row: row, col: col, item: ch, port: 0 } : null;
     }
     if (row === 'dev' && !it.unused && it.port >= 1 && it.port <= 4) return { key: 'hdmi' + it.port, row: row, col: col, item: it, port: it.port };
-    if (row === 'iptv' && !it.add && !it.guide && !tvUnplayable(it)) return { key: 'tv' + it.id, row: row, col: col, item: it, port: 0, tv: true };
+    if (row === 'iptv' && !it.add && !it.guide && !it.external && !it.provider && !tvUnplayable(it)) return { key: 'tv' + it.id, row: row, col: col, item: it, port: 0, tv: true };
     if (row === 'ch' && !it.radio && it.id) return { key: 'ch' + it.id, row: row, col: col, item: it, port: 0 };
     return null;
   }
@@ -2335,7 +2343,7 @@ body.no-slide #recents,body.no-slide #finder,body.no-slide #folder,body.no-slide
     if (guide.open) {
       var gi = guide.list[guide.row];
       // As on the row: a channel that cannot play is not previewed.
-      return gi && playable(gi) ? { key: 'tv' + gi.id, row: 'iptv', item: gi, port: 0, tv: true } : null;
+      return gi && !gi.provider && playable(gi) ? { key: 'tv' + gi.id, row: 'iptv', item: gi, port: 0, tv: true } : null;
     }
     if (state.arranging || recents.open || finder.open || folder.open || adder.open) {
       tilePreview.opened = null;
@@ -2458,6 +2466,11 @@ body.no-slide #recents,body.no-slide #finder,body.no-slide #folder,body.no-slide
     var v = $('pvVideo');
     v.onplaying = v.onerror = v.onwaiting = v.onstalled = v.ontimeupdate = v.onloadedmetadata = v.onended = null;
     try { v.pause(); } catch (e) {}
+    window.homeDrm.stop();
+    window.homeDrm.afterRelease(function () { resetPreviewVideo(v, keepWall); });
+  }
+
+  function resetPreviewVideo(v, keepWall) {
     while (v.firstChild) v.removeChild(v.firstChild);
     // Hiding the element keeps the input, tuner or stream; emptied and loaded, it lets it go.
     if (v.getAttribute('src') !== null) v.removeAttribute('src');
@@ -2565,7 +2578,7 @@ body.no-slide #recents,body.no-slide #finder,body.no-slide #folder,body.no-slide
     return function (st) {
       if (gen !== tilePreview.gen) return;
       if (st === 'playing' || st === 'format') {
-        tilePreview.playing = true;
+        if (st === 'playing' || !tvStream.item || !tvStream.item.drm) tilePreview.playing = true;
         renderTvPreviewInfo();
       } else if (st === 'nopicture' || st === 'failed' || st === 'stopped') blankPreview();
     };
@@ -2580,13 +2593,14 @@ body.no-slide #recents,body.no-slide #finder,body.no-slide #folder,body.no-slide
   }
   function startTvPreview(target) {
     var gen = tilePreview.gen;
-    playTvStream(target.item, previewMuted(), previewState(gen));
+    playTvStream(target.item, previewMuted(), previewState(gen), false);
     $('preview').className = 'on';
     tilePreview.inTile = inTile();
     placePreview();
     $('now').className = tilePreview.inTile ? '' : 'previewing';
     renderNow();
-    tilePreview.timer = setTimeout(function () { if (gen === tilePreview.gen && !tilePreview.playing) blankPreview(); }, TV_PREVIEW_START_MS);
+    tilePreview.timer = setTimeout(function () { if (gen === tilePreview.gen && !tilePreview.playing) blankPreview(); },
+      target.item.drm ? DRM_START_MS + 6000 : TV_PREVIEW_START_MS);
   }
 
   /*
@@ -2646,8 +2660,11 @@ body.no-slide #recents,body.no-slide #finder,body.no-slide #folder,body.no-slide
       tilePreview.opening = gen;
       setTimeout(open, PREVIEW_HANDOFF_MS);
     };
-    if (wallVideoYield()) afterHandoff();
-    else open();
+    window.homeDrm.afterRelease(function () {
+      if (!current()) return;
+      if (wallVideoYield()) afterHandoff();
+      else open();
+    });
     $('preview').className = 'on';
     tilePreview.inTile = inTile();
     placePreview();
@@ -2874,6 +2891,7 @@ body.no-slide #recents,body.no-slide #finder,body.no-slide #folder,body.no-slide
     // seekTo: seconds behind live the next open starts at; seekTarget: where left and right are heading; kept: seconds the stick holds.
     seekTo: null, seekTarget: null, seekTimer: null, kept: null };
   var STREAM_START_MS = 12000;
+  var DRM_START_MS = 20000;
   // The picture not moving this long is a stall, whatever events the <video> sent;
   // sooner with nothing buffered past it: every stall logged on a provider's
   // stream had under a second buffered, so waiting longer only kept it frozen.
@@ -2893,8 +2911,9 @@ body.no-slide #recents,body.no-slide #finder,body.no-slide #folder,body.no-slide
   // Playing this long since the last reconnect, a stream has all its reconnects back.
   var STEADY_MS = 30000;
 
-  function stopTvStream() {
+  function stopTvStream(reason) {
     tvStream.gen++;
+    closeProviderTune(false, reason);
     clearTimeout(tvStream.retryTimer);
     tvStream.retryTimer = null;
     clearInterval(tvStream.watch);
@@ -2945,6 +2964,7 @@ body.no-slide #recents,body.no-slide #finder,body.no-slide #folder,body.no-slide
     if (v.videoWidth) body.size = v.videoWidth + 'x' + v.videoHeight;
     if (q) body.dropped = q.droppedVideoFrames;
     for (var k in detail) if (detail.hasOwnProperty(k)) body[k] = detail[k];
+    if (event.indexOf('drm-') === 0 && window.console) console.log('[Glasshouse DRM] ' + event + ' ' + JSON.stringify(detail));
     postJson('/api/iptv/event', body);
   }
 
@@ -2967,7 +2987,7 @@ body.no-slide #recents,body.no-slide #finder,body.no-slide #folder,body.no-slide
    * The URL is asked for fresh each time: an Xtream live link redirects to a
    * token that expires.
    */
-  function playTvStream(it, muted, onState) {
+  function playTvStream(it, muted, onState, full) {
     stopTvStream();
     var gen = tvStream.gen;
     tvStream.item = it;
@@ -2979,7 +2999,7 @@ body.no-slide #recents,body.no-slide #finder,body.no-slide #folder,body.no-slide
     tvStream.onState = onState;
     tvStream.muted = !!muted;
     // The full-screen player, which the server may give a recording it can pause.
-    tvStream.full = !muted;
+    tvStream.full = it.drm ? full : !muted;
     lease(true);
     openTvStream(gen);
   }
@@ -2987,83 +3007,147 @@ body.no-slide #recents,body.no-slide #finder,body.no-slide #folder,body.no-slide
   function openTvStream(gen) {
     var it = tvStream.item;
     var say = function (s, d) { if (gen === tvStream.gen && tvStream.onState) tvStream.onState(s, d); };
-    getJson('/api/iptv/stream?pl=' + encodeURIComponent(it.pl) + '&key=' + encodeURIComponent(it.key) + (tvStream.full ? '&full=1' : ''), function (r) {
+    if (it.provider) return openProviderTune(it, gen, say);
+    if (it.drm) streamEvent('drm-entitlement', {});
+    getJson('/api/iptv/stream?pl=' + encodeURIComponent(it.pl) + '&key=' + encodeURIComponent(it.key) + (tvStream.full ? '&full=1' : ''), function (r, status) {
       if (gen !== tvStream.gen) return;
+      if (it.drm) streamEvent(r && r.ok && r.url && r.drm ? 'drm-grant-ready' : 'drm-grant-failed', { http: status });
       if (!r || !r.ok || !r.url) return say('failed', r && r.error);
-      tvStream.account = !!r.account;
-      tvStream.switchable = !!r.switchable;
-      tvStream.timeshift = r.timeshift === true;
-      // A new recording starts at the live point.
-      if (!tvStream.timeshift || r.url !== tvStream.tsUrl) tvStream.behindMs = 0;
-      tvStream.tsUrl = tvStream.timeshift ? r.url : '';
-      var v = $('pvVideo');
-      tvStream.format = r.format === 'hls' ? 'HLS' : r.format === 'ts' ? 'MPEG-TS' : '';
-      // As shown now: the preview may have become the player while this was asked for.
-      v.muted = tvStream.muted;
-      v.defaultMuted = tvStream.muted;
-      var startedAt = Date.now(), lastTime = -1, lastMove = 0, steadyFrom = 0, nudged = false;
-      v.onplaying = function () {
-        if (gen !== tvStream.gen || tvStream.playing) return;
-        tvStream.playing = true;
-        steadyFrom = lastMove = Date.now();
-        if (tvStream.lostAt) {
-          streamEvent('recovered', { after: Date.now() - tvStream.lostAt });
-          tvStream.lostAt = 0;
-        } else if (!tvStream.everPlayed && player.open) streamEvent('started', { after: Date.now() - startedAt });
-        tvStream.everPlayed = true;
-        say('playing');
-      };
-      v.onloadedmetadata = function () { if (gen === tvStream.gen) say('format'); };
-      // A live stream has no end: one that ends was closed by the provider.
-      v.onended = function () { if (gen === tvStream.gen) lost(gen, 'ended', {}); };
-      // An error rather than a stall: some providers' CDNs keep a bad copy of a
-      // playlist (one seen gzipped, for a player that cannot read it), so a
-      // reconnect asks past it.
-      v.onerror = function () {
-        if (gen !== tvStream.gen) return;
-        tvStream.pastCache = true;
-        lost(gen, 'error', { code: v.error ? v.error.code : 0 });
-      };
-      // A recording goes on from where it was, which a reconnect keeps;
-      // live=1 starts it at the live point, behind= that many seconds before it.
-      var extra = [];
-      if (tvStream.pastCache) extra.push('gh=' + Date.now());
-      if (tvStream.timeshift && tvStream.seekTo !== null) extra.push(tvStream.seekTo > 0 ? 'behind=' + tvStream.seekTo : 'live=1');
-      tvStream.seekTo = null;
-      wallVideoYield();
+      window.homeDrm.afterRelease(function () {
+        if (gen === tvStream.gen) attachTvStream(gen, say, r);
+      });
+    });
+  }
+
+  var providerTune = null;
+  var providerPageId = Date.now().toString(36) + Math.random().toString(36).slice(2);
+  var PROVIDER_URL = '/api/iptv/provider';
+
+  function closeProviderTune(unloading, reason) {
+    var tune = providerTune;
+    if (!tune) return;
+    providerTune = null;
+    clearTimeout(tune.timer);
+    if (tune.request) tune.request.abort();
+    var body = { action: 'close', id: tune.id };
+    if (reason === 'back') body.reason = 'back';
+    if ((unloading || document.hidden) && navigator.sendBeacon && window.Blob &&
+        navigator.sendBeacon(PROVIDER_URL, new Blob([JSON.stringify(body)], { type: 'application/json' }))) return;
+    postJson(PROVIDER_URL, body);
+  }
+
+  function openProviderTune(it, gen, say) {
+    var tune = providerTune = { id: providerPageId + gen.toString(36), request: null, timer: null };
+    function renew(after) {
+      tune.timer = setTimeout(function () {
+        if (providerTune !== tune) return;
+        tune.request = postJson(PROVIDER_URL, { action: 'renew', id: tune.id }, function (result, status, refusal) {
+          if (providerTune !== tune) return;
+          tune.request = null;
+          if (!result || !result.ok) return say('stopped', refusal && refusal.code);
+          renew(result.renewAfter);
+        });
+      }, after);
+    }
+    tune.request = postJson(PROVIDER_URL, { action: 'open', id: tune.id, pl: it.pl, key: it.key }, function (result, status, refusal) {
+      if (providerTune !== tune) return;
+      tune.request = null;
+      if (!result || !result.ok) return say('failed', refusal && refusal.code);
+      renew(result.renewAfter);
+      window.homeDrm.afterRelease(function () {
+        if (providerTune === tune) attachTvStream(gen, say, result.stream);
+      });
+    });
+  }
+
+  function attachTvStream(gen, say, r) {
+    tvStream.account = !!r.account;
+    tvStream.switchable = !!r.switchable;
+    tvStream.timeshift = r.timeshift === true;
+    // A new recording starts at the live point.
+    if (!tvStream.timeshift || r.url !== tvStream.tsUrl) tvStream.behindMs = 0;
+    tvStream.tsUrl = tvStream.timeshift ? r.url : '';
+    var v = $('pvVideo');
+    tvStream.format = r.format === 'hls' ? 'HLS' : r.format === 'ts' ? 'MPEG-TS' : r.drm ? 'DASH' : '';
+    // As shown now: the preview may have become the player while this was asked for.
+    v.muted = tvStream.muted;
+    v.defaultMuted = tvStream.muted;
+    var startedAt = Date.now(), lastTime = -1, lastMove = 0, steadyFrom = 0, nudged = false;
+    v.onplaying = function () {
+      if (gen !== tvStream.gen || tvStream.playing) return;
+      tvStream.playing = true;
+      steadyFrom = lastMove = Date.now();
+      if (tvStream.lostAt) {
+        streamEvent('recovered', { after: Date.now() - tvStream.lostAt });
+        tvStream.lostAt = 0;
+      } else if (!tvStream.everPlayed && player.open) streamEvent('started', { after: Date.now() - startedAt });
+      tvStream.everPlayed = true;
+      say('playing');
+    };
+    v.onloadedmetadata = function () { if (gen === tvStream.gen) say('format'); };
+    v.onended = function () {
+      if (gen !== tvStream.gen) return;
+      // On the C4 native looping of the short mock MP4 raised MEDIA_ERR_DECODE.
+      if (r.loop !== true) return lost(gen, 'ended', {});
+      v.load();
+      var replay = v.play();
+      if (replay && replay.then) replay.then(null, function () { lost(gen, 'error', {}); });
+    };
+    // An error rather than a stall: some providers' CDNs keep a bad copy of a
+    // playlist (one seen gzipped, for a player that cannot read it), so a
+    // reconnect asks past it.
+    v.onerror = function () {
+      if (gen !== tvStream.gen) return;
+      tvStream.pastCache = true;
+      lost(gen, 'error', { code: v.error ? v.error.code : 0 });
+    };
+    // A recording goes on from where it was, which a reconnect keeps;
+    // live=1 starts it at the live point, behind= that many seconds before it.
+    var extra = [];
+    if (tvStream.pastCache) extra.push('gh=' + Date.now());
+    if (tvStream.timeshift && tvStream.seekTo !== null) extra.push(tvStream.seekTo > 0 ? 'behind=' + tvStream.seekTo : 'live=1');
+    tvStream.seekTo = null;
+    wallVideoYield();
+    clearInterval(tvStream.watch);
+    tvStream.watch = setInterval(function () {
+      if (gen !== tvStream.gen) return;
+      var now = Date.now();
+      if (!tvStream.playing) {
+        if (now - startedAt > (r.drm ? DRM_START_MS : STREAM_START_MS)) lost(gen, 'nopicture', {});
+        return;
+      }
+      // Paused on purpose: a picture that does not move is no stall.
+      if (tvStream.paused) { lastMove = now; return; }
+      var ct = v.currentTime;
+      if (ct !== lastTime) {
+        lastTime = ct;
+        lastMove = now;
+        nudged = false;
+        if (tvStream.tries && now - steadyFrom > STEADY_MS) tvStream.tries = 0;
+        return;
+      }
+      var still = now - lastMove, buf = bufferedAhead(v);
+      // Stuck at a hole with more buffered after it: step over it rather than reconnect.
+      if (still > NUDGE_MS && !nudged && buf.next > ct) {
+        nudged = true;
+        streamEvent('skipped', { gap: Math.round((buf.next - ct) * 10) / 10 });
+        try { v.currentTime = buf.next + 0.1; } catch (e) {}
+        return;
+      }
+      if (still > STALL_MS || (still > STALL_EMPTY_MS && buf.ahead < 0.5)) lost(gen, 'stall', { still: still, ahead: Math.round(buf.ahead * 10) / 10, state: v.readyState, net: v.networkState });
+    }, 1000);
+    if (r.drm) {
+      window.homeDrm.start(v, r, function (code) {
+        if (gen === tvStream.gen) lost(gen, 'error', { code: code });
+      }, function (event, detail) {
+        if (gen === tvStream.gen) streamEvent(event, detail);
+      });
+    } else {
       v.src = extra.length ? r.url + (r.url.indexOf('?') === -1 ? '?' : '&') + extra.join('&') : r.url;
       v.load();
       var played = v.play();
       if (played && played.then) played.then(null, function () {});
-      clearInterval(tvStream.watch);
-      tvStream.watch = setInterval(function () {
-        if (gen !== tvStream.gen) return;
-        var now = Date.now();
-        if (!tvStream.playing) {
-          if (now - startedAt > STREAM_START_MS) lost(gen, 'nopicture', {});
-          return;
-        }
-        // Paused on purpose: a picture that does not move is no stall.
-        if (tvStream.paused) { lastMove = now; return; }
-        var ct = v.currentTime;
-        if (ct !== lastTime) {
-          lastTime = ct;
-          lastMove = now;
-          nudged = false;
-          if (tvStream.tries && now - steadyFrom > STEADY_MS) tvStream.tries = 0;
-          return;
-        }
-        var still = now - lastMove, buf = bufferedAhead(v);
-        // Stuck at a hole with more buffered after it: step over it rather than reconnect.
-        if (still > NUDGE_MS && !nudged && buf.next > ct) {
-          nudged = true;
-          streamEvent('skipped', { gap: Math.round((buf.next - ct) * 10) / 10 });
-          try { v.currentTime = buf.next + 0.1; } catch (e) {}
-          return;
-        }
-        if (still > STALL_MS || (still > STALL_EMPTY_MS && buf.ahead < 0.5)) lost(gen, 'stall', { still: still, ahead: Math.round(buf.ahead * 10) / 10, state: v.readyState, net: v.networkState });
-      }, 1000);
-    });
+    }
   }
 
   /*
@@ -3072,6 +3156,10 @@ body.no-slide #recents,body.no-slide #finder,body.no-slide #folder,body.no-slide
    */
   function lost(gen, why, detail) {
     if (gen !== tvStream.gen) return;
+    if (tvStream.item && tvStream.item.provider) {
+      streamEvent('provider-stop', { why: why, code: detail.code });
+      return tvStream.onState('stopped');
+    }
     clearInterval(tvStream.watch);
     tvStream.watch = null;
     detail.why = why;
@@ -3159,7 +3247,7 @@ body.no-slide #recents,body.no-slide #finder,body.no-slide #folder,body.no-slide
     var st = data && data.iptvStatus;
     if (!st || typeof st.lineupRevision !== 'number' || st.lineupRevision === tvLineupRev || tvLineupBusy) return;
     tvLineupBusy = true;
-    getJson('/api/iptv/lineup', function (r) {
+    getJson('/api/iptv/lineup?home=1', function (r) {
       tvLineupBusy = false;
       if (!r || !r.ok) return;
       (r.channels || []).forEach(tidyItem);
@@ -3203,7 +3291,7 @@ body.no-slide #recents,body.no-slide #finder,body.no-slide #folder,body.no-slide
     player.list = false;
     player.failed = false;
     state.rail = false;
-    postJson('/api/home/open', { kind: 'iptv', id: it.id });
+    if (!it.provider) postJson('/api/home/open', { kind: 'iptv', id: it.id });
     if (adopt) {
       // The preview's picture grows into the player: the stream is not opened again.
       tilePreview.gen++;
@@ -3212,6 +3300,7 @@ body.no-slide #recents,body.no-slide #finder,body.no-slide #folder,body.no-slide
       // The row and lineup are separate replies, with separate objects for the same channel.
       tvStream.item = playerChannel();
       tvStream.onState = playerState;
+      if (it.drm) tvStream.full = true;
       tvStream.muted = false;
       $('pvVideo').muted = false;
       pv.className = 'on full';
@@ -3251,10 +3340,10 @@ body.no-slide #recents,body.no-slide #finder,body.no-slide #folder,body.no-slide
     var it = playerChannel();
     player.failed = false;
     renderPmsg(t('home.tv.connecting', 'Connecting to {name}', { name: it.name }));
-    playTvStream(it, false, playerState);
+    playTvStream(it, false, playerState, true);
   }
 
-  function playerState(s) {
+  function playerState(s, reason) {
     if (!player.open) return;
     if (s !== 'format') endAskLive();
     if (s === 'playing') { player.failed = false; renderPmsg(); renderBand(); }
@@ -3264,7 +3353,7 @@ body.no-slide #recents,body.no-slide #finder,body.no-slide #folder,body.no-slide
       // Nothing plays: the stream, its lease and the screen saver's hold go.
       // The channel stays chosen, for OK to try again.
       // Only a provider's account has a limit on streams: a plain list has no account to blame.
-      var hasAccount = tvStream.account;
+      var hasAccount = tvStream.account || reason === 'concurrency';
       stopTvStream();
       player.failed = true;
       renderPmsg(s === 'stopped' ? t('home.tv.stopped', 'The stream stopped') : t('home.tv.noStream', 'This channel isn’t playing'),
@@ -3299,7 +3388,7 @@ body.no-slide #recents,body.no-slide #finder,body.no-slide #folder,body.no-slide
 
   // Back to Home, the tile in focus. With Live preview on, the picture
   // shrinks back to the preview and goes on playing there.
-  function closePlayer(toGuide) {
+  function closePlayer(toGuide, reason) {
     if (!player.open) return;
     var it = playerChannel();
     var back = toGuide ? player.fromGuide : null;
@@ -3324,7 +3413,7 @@ body.no-slide #recents,body.no-slide #finder,body.no-slide #folder,body.no-slide
       }
     }
     // A paused picture is not left playing on the row.
-    var keep = !back && layout.livePreview === true && tvStream.playing && !tvStream.paused && !document.hidden && it;
+    var keep = !back && layout.livePreview === true && tvStream.playing && !tvStream.paused && !document.hidden && it && !it.provider;
     if (keep) {
       tvStream.muted = previewMuted();
       $('pvVideo').muted = tvStream.muted;
@@ -3333,10 +3422,11 @@ body.no-slide #recents,body.no-slide #finder,body.no-slide #folder,body.no-slide
       tilePreview.playing = true;
       tilePreview.blank = false;
       tvStream.onState = previewState(tilePreview.gen);
+      if (it.drm) tvStream.full = false;
       lease(true);
       renderTvPreviewInfo();
     } else {
-      stopTvStream();
+      stopTvStream(reason);
       pv.className = '';
       $('now').className = '';
     }
@@ -3560,7 +3650,7 @@ body.no-slide #recents,body.no-slide #finder,body.no-slide #folder,body.no-slide
     clearTimeout(zapTimer);
     zapTimer = setTimeout(function () {
       if (!player.open) return;
-      postJson('/api/home/open', { kind: 'iptv', id: playerChannel().id });
+      if (!playerChannel().provider) postJson('/api/home/open', { kind: 'iptv', id: playerChannel().id });
       startPlayerStream();
     }, ZAP_DWELL_MS);
   }
@@ -3661,7 +3751,7 @@ body.no-slide #recents,body.no-slide #finder,body.no-slide #folder,body.no-slide
       // Back closes the band as it closes the list, and leaves for Home only with neither open.
       if (/\bband\b/.test($('player').className)) return toggleBand();
       if (tsBehindLive()) return askLive();
-      return closePlayer(true);
+      return closePlayer(true, 'back');
     }
     if (k >= 48 && k <= 57) return digit(k - 48);
     if (k >= 96 && k <= 105) return digit(k - 96);
@@ -4196,7 +4286,7 @@ body.no-slide #recents,body.no-slide #finder,body.no-slide #folder,body.no-slide
     if (c.dupe) meta = (meta ? meta + '   ' : '') + t('home.tv.dupe', '{n} of {total}', { n: c.dupe.split('/')[0], total: c.dupe.split('/')[1] });
     var tidy = tidyName(c.name);
     if (tidy.tags.length) meta = (meta ? meta + '   ' : '') + tidy.tags.join(' ');
-    return { kind: 'ch', ch: c, name: tidy.name, meta: meta || c.number || '', off: !!(c.drm || c.headers || c.unsupported) };
+    return { kind: 'ch', ch: c, name: tidy.name, meta: meta || c.number || '', off: !c.widevine && !!(c.drm || c.headers || c.unsupported) };
   }
 
   // keep: the focus stays where it was, as a page is added below it.
@@ -5113,7 +5203,7 @@ body.no-slide #recents,body.no-slide #finder,body.no-slide #folder,body.no-slide
         rowKey() === 'iptv' && data.iptv && data.iptv.length) {
       e.preventDefault();
       var onTile = items('iptv')[colOf('iptv')];
-      return openGuide(onTile && !onTile.add && !onTile.guide ? onTile.id : null);
+      return openGuide(onTile && !onTile.add && !onTile.guide && !onTile.external ? onTile.id : null);
     }
     if (adder.open) {
       if (e.keyCode === KEY.ok && adder.okDown) { e.preventDefault(); return; }
@@ -5550,6 +5640,7 @@ body.no-slide #recents,body.no-slide #finder,body.no-slide #folder,body.no-slide
    */
   function previewHoldsVideo() {
     var v = $('pvVideo');
+    if (window.homeDrm.holdingVideo()) return true;
     if (tilePreview.opening !== null && tilePreview.opening === tilePreview.gen) return true;
     return !!v && (v.getAttribute('src') !== null || !!v.firstChild);
   }
@@ -6798,7 +6889,11 @@ body.no-slide #recents,body.no-slide #finder,body.no-slide #folder,body.no-slide
     if (document.hidden) { animStop(); darken(); unloadWallVideo(); }
     else { returned(); animRun(); }
   });
-  window.addEventListener('pagehide', function () { if (player.open) closePlayer(); stopPreview(); });
+  window.addEventListener('pagehide', function () {
+    closeProviderTune(true);
+    if (player.open) closePlayer();
+    stopPreview();
+  });
 
   // Started dark where fading is chosen; in at the first catalogue, or before
   // long without one.

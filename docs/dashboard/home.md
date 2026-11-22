@@ -152,6 +152,64 @@ LG's search needs the TV online and LG's search server (`gb.nextlgsdp.com` on a 
 
 Internet TV places channels from your IPTV provider into a dedicated row on Glasshouse Home, positioned below Channels. Glasshouse does not bundle playlists or channels; you provide your own **M3U playlist link** or **Xtream Codes login** in the **Internet TV** section of the **Home** tab, along with an optional XMLTV guide link (Xtream logins include their own guide automatically). A guide link that needs a login takes it the way a playlist link does, as `http://user:password@host/...`.
 
+### Development playback sessions
+
+Set `GLASSHOUSE_DEV_MOCK_SOOKA=1` in the server process environment on a
+local development instance to add five mock channels after the existing
+Internet TV lineup. The two sports channels loop a synthetic local clip.
+The others exercise concurrency refusal, renewal failure and slow tune cancellation. Select them
+from the row, by channel number or by channel up and down. The mock has no
+preview, guide data or timeshift. Restart without the flag to remove the
+channels. The lineup editor and saved IPTV state are unaffected.
+
+### Streaming website shortcuts
+
+Use the arrow keys to focus a website shortcut at the end of the **Internet
+TV** row, then press **OK** to open the provider's page in the LG Browser.
+Sign in or press Play on that page as needed. Press **Home** to return to
+Glasshouse Home. Website shortcuts have no live preview, guide slot or
+channel number. The order and names come from the shortcut file.
+
+#### Set up on a rooted TV
+
+1. Install a Glasshouse build with shortcut support using the usual
+   `server/deploy.sh <TV-IP>` workflow. Keep the existing Home takeover and
+   IPTV configuration.
+2. As root on the TV, create `/var/lib/tvweb/home-external-channels.json`
+   with the following contents. If the file already exists, back it up
+   privately and merge the entries. Use unique lowercase IDs made of letters,
+   numbers and hyphens. Use public HTTPS page addresses without user info,
+   query strings, fragments or media file URLs.
+
+   ```json
+   [
+     {
+       "id": "sooka-live",
+       "name": "Sooka Live",
+       "logo": "sooka",
+       "url": "https://sooka.my/live-video/channel/415SnQt4cuQftXr3P3foN4"
+     },
+     {
+       "id": "sooka-watch",
+       "name": "Sooka Watch",
+       "logo": "sooka",
+       "url": "https://sooka.my/watch/channel/2hqTgUj0rZD36zT4BLVPZl"
+     }
+   ]
+   ```
+
+   Change the names to the desired channel names. For the optional logo, use
+   the basename of a local PNG in `/var/lib/tvweb/home-icons/`, such as
+   `sooka` for `sooka.png`. A missing logo shows the channel name. The
+   **Channel logos** setting also applies to the shortcuts.
+3. Reload Glasshouse Home. On the C4 and UQ7050, check that **OK** opens
+   each page, **Home** returns to Glasshouse, and RTM, TVS and AlHijrah still
+   play. The provider controls browser support, sign-in, playback and DRM.
+4. To roll back the shortcuts, restore the previous JSON file or move the
+   new file out of the state directory and reload Home. To revert the
+   application as well, reinstall the previous working build. Keep the
+   IPTV state and Home takeover configuration in place.
+
 * **Background sync:** The playlist is parsed locally on the TV upon entry and refreshed automatically every night; the TV guide (XMLTV) is updated every six hours.
 * **Account status:** Each configured playlist displays its live channel count, last sync timestamp, subscription expiry date, and maximum simultaneous streams allowed.
 * **Playlist actions:**

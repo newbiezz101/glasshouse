@@ -11,6 +11,8 @@ var fs = require('fs');
 var os = require('os');
 var path = require('path');
 var http = require('http');
+var https = require('https');
+var EventEmitter = require('events');
 var zlib = require('zlib');
 var toBuffer = require('../server/lib/util').toBuffer;
 
@@ -30,11 +32,18 @@ fs.mkdirSync(stateDir);
 
 var PNG = toBuffer('iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAEklEQVR4nGP8z8DwnwEPYMIjBwBTZgH/2EydfwAAAABJRU5ErkJggg==', 'base64');
 var mode = 'ok';
+var staticWidevine = null;
 var hits = {};
 var provider = http.createServer(function (req, res) {
   var u = req.url;
   hits[u.split('?')[0]] = (hits[u.split('?')[0]] || 0) + 1;
   var base = 'http://127.0.0.1:' + provider.address().port;
+  if (u === '/widevine.m3u') {
+    res.writeHead(200);
+    return res.end(staticWidevine || '#EXTM3U\n#EXTINF:-1,TVS\n' +
+      '#KODIPROP:inputstream.adaptive.license_type=com.widevine.alpha\n' +
+      'https://old.example/tvs.mpd?signature=old-fixture\n');
+  }
   // FairPlay named only in the variant's playlist, as RTÉ's channels had it.
   if (u === '/locked.m3u') {
     res.writeHead(200);
@@ -634,6 +643,98 @@ step('a channel with DRM its playlist does not declare is found after it fails, 
         });
       }, 200);
     });
+  });
+});
+
+step('a static Widevine refresh keeps the existing selection and plays only through its enrolled broker', function (done) {
+  var state = path.join(stateDir, 'iptv');
+  var endpoint = 'https://broker.example/tvs';
+  var token = 'broker-fixture-credential';
+  iptv.playlistsAction({ action: 'add', kind: 'm3u', url: base + '/widevine.m3u' }, function (r) {
+    assert.equal(r.ok, true);
+    var pl = r.id;
+    wait(function () { return playlistOf(pl).ready && idle(); }, function () {
+      iptv.browse(pl, '', 0, function (page) {
+        var legacy = page.channels[0];
+        var id = pl + ':' + legacy.key;
+        iptv.setLineup({ action: 'add', channels: [legacy] }, function (selected) {
+          assert.equal(selected.ok, true);
+          iptv.setLineup({ action: 'star', id: id }, function (starred) {
+            assert.equal(starred.ok, true);
+            wait(idle, function () { migrate(legacy.key, id); });
+          });
+        });
+      }, 200);
+    });
+    function migrate(key, id) {
+      var mapping = {}, auth = {};
+      mapping[id] = endpoint;
+      auth[endpoint] = token;
+      var selectionFile = path.join(state, 'selection.json');
+      var savedSelection = fs.readFileSync(selectionFile, 'utf8');
+      fs.writeFileSync(path.join(state, 'drm-endpoints.json'), JSON.stringify(mapping), { mode: 384 });
+      fs.writeFileSync(path.join(state, 'drm-broker-auth.json'), JSON.stringify(auth), { mode: 384 });
+      iptv.stop();
+      iptv.start();
+      staticWidevine = '#EXTM3U\n#EXTINF:-1,TVS\nglasshouse-widevine://' + key + '\n' +
+        '#EXTINF:-1,Unenrolled\nglasshouse-widevine://m000000000000\n';
+      iptv.playlistsAction({ action: 'refresh', id: pl }, function (refresh) {
+        assert.equal(refresh.ok, true);
+        wait(idle, function () {
+          var channel = iptv.lineup().channels.filter(function (c) { return c.id === id; })[0];
+          assert(channel && channel.fav && channel.drm && !channel.missing);
+          assert.equal(fs.readFileSync(selectionFile, 'utf8'), savedSelection);
+          assert.equal(iptv.streamUrl(pl, key), null);
+          iptv.browse(pl, '', 0, function (page) {
+            var unenrolled = page.channels.filter(function (c) { return c.name === 'Unenrolled'; })[0];
+            assert.equal(unenrolled.drm, true);
+            assert.notEqual(unenrolled.key, 'm000000000000');
+            assert.equal(unenrolled.widevine, undefined);
+            iptv.setLineup({ action: 'add', channels: [unenrolled] }, function (selected) {
+              assert.equal(selected.ok, true);
+              wait(idle, function () { play(key, unenrolled.key); });
+            });
+          }, 200);
+        });
+      });
+    }
+    function play(key, unenrolledKey) {
+      var originalGet = https.get, calls = 0;
+      var grant = {
+        manifestUrl: 'https://media.example/tvs.mpd?signature=grant-fixture',
+        licenseUrl: 'https://license.example/widevine',
+        licenseHeaders: { 'AxDRM-Message': 'entitlement-fixture' },
+        expiresAt: Date.now() + 60000
+      };
+      https.get = function (options, callback) {
+        calls++;
+        assert.equal(options.hostname, 'broker.example');
+        assert.equal(options.path, '/tvs');
+        assert.equal(options.headers.Authorization, 'Bearer ' + token);
+        process.nextTick(function () {
+          var res = new EventEmitter();
+          res.statusCode = 200;
+          res.setEncoding = function () {};
+          callback(res);
+          res.emit('data', JSON.stringify(grant));
+          res.emit('end');
+        });
+        return new EventEmitter();
+      };
+      var blocked = iptv.lineup().channels.filter(function (c) { return c.key === unenrolledKey && c.pl === pl; })[0];
+      assert.equal(blocked.unplayable, 'drm');
+      iptv.playUrl(pl, unenrolledKey, false, function (stream) {
+        assert.equal(stream, null);
+        assert.equal(calls, 0);
+        iptv.playUrl(pl, key, true, function (played) {
+          https.get = originalGet;
+          assert.equal(calls, 1);
+          assert.deepEqual(played, { url: grant.manifestUrl, format: 'dash',
+            drm: { licenseUrl: grant.licenseUrl, headers: grant.licenseHeaders } });
+          done();
+        });
+      });
+    }
   });
 });
 

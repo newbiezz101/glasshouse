@@ -3927,3 +3927,42 @@ or merely cached overlay does not exempt a stopped Home view.
 With the correction installed, navigating Guide for at least 30 s kept it
 open. Successive watchdog checks logged that the view was behind
 `com.webos.app.livemenu`, rather than restoring LG's Home.
+
+## Glasshouse mock MP4 looping on the C4
+
+On an OLED48C4PSA (firmware 33.31.68), Glasshouse Home played the 320 × 180
+H.264 mock fixture and then reported `MEDIA_ERR_DECODE` (3) near the end of
+the three-second clip with the video element's native loop enabled.
+Glasshouse handles the mock clip's end by loading it again within the
+existing session.
+
+## Remote input paths on the C4 (webOS 10.3.1)
+
+On an OLED48C4PSA, configd listed Glasshouse's JavaScript key filter first
+in the compositor chain. LG's stock filters name Back, the channel keys
+and numeric keys. The installed XKB table assigns Back 420, Channel Up
+410 and Channel Down 411, corresponding to Linux keycodes 412, 402 and
+403. The TV exposes six evdev nodes named for LG remotes. With LG Browser
+reported in the foreground, a read-only evdev observer recorded one
+physical press each of Channel Up (402), Channel Down (403), 5 (6) and
+Back (412). Each was `EV_KEY` with value 1. The trace confirms Linux
+input delivery. Invocation of Glasshouse's compositor filter for these
+presses was unverified.
+
+The owner reported that Sooka remained signed in after returning to
+Glasshouse and reopening it in LG Browser, and that playback started
+without pressing Play.
+
+A temporary pass-through filter added to the C4's chain produced no
+direction markers in the system log or journal after the owner pressed
+Channel Up and Down with LG Browser in front. The network input service
+also acknowledged an injected pair without a filter marker. The test
+could not distinguish missing filter invocation from missing console
+output. Interception stayed off and the original chain was restored.
+
+A second pass-through probe displayed distinct Up and Down toasts, which
+the owner confirmed after physical presses in LG Browser. The owner also
+confirmed the armed probe's toasts. Its 45-second branch returned
+`KeyPolicy.Accepted` for the two channel keys with LG Browser in front.
+Console markers were unavailable, and suppression of the browser's own
+response was unverified. The original chain was restored and verified.

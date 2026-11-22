@@ -221,7 +221,7 @@ function tvmMark() {
   });
 }
 
-function tvmPlayable(c) { return !c.headers && !c.drm && !c.unsupported; }
+function tvmPlayable(c) { return c.widevine || (!c.headers && !c.drm && !c.unsupported); }
 
 // ---- providers' names
 

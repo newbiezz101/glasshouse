@@ -19,6 +19,10 @@ BEAT=${TVWEB_BEAT:-/var/run/tvweb.beat}
 # Restarts are recorded here rather than in $LOG, which is rotated - a
 # watchdog whose evidence is discarded with the next 256k of log is no use.
 RESTARTS=${TVWEB_RESTARTS:-/var/lib/tvweb/tvweb.restarts}
+# Node loads this only at startup. Keep a CA bundle supplied by the caller.
+if [ -z "${NODE_EXTRA_CA_CERTS+x}" ] && [ -f /var/lib/tvweb/broker-lan.crt ] && [ -r /var/lib/tvweb/broker-lan.crt ]; then
+  export NODE_EXTRA_CA_CERTS=/var/lib/tvweb/broker-lan.crt
+fi
 NODE=${TVWEB_NODE:-/usr/bin/node}
 SELF=$(readlink -f "$0" 2>/dev/null || echo /var/lib/tvweb/tvwebctl)
 

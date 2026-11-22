@@ -170,6 +170,26 @@ assert.ok(keys2[0] !== 'k1' && keys2[0] !== 'k2' && keys2[1] !== 'k1' && keys2[1
 assert.notEqual(keys2[0], keys2[1]);
 console.log('  ✓ keys: the full URL first, a unique hint for a rotated token, and never a guess between twins');
 
+var brokerKey = 'me7f5b9f98d81';
+var staticEntries = [];
+var staticReader = new parse.M3uReader(function (entry) { staticEntries.push(entry); });
+staticReader.push('#EXTM3U\n#EXTINF:-1,TVS\nglasshouse-widevine://' + brokerKey + '\n' +
+  '#EXTINF:-1,Invalid\nglasshouse-widevine://' + brokerKey + '?token=bad\n');
+staticReader.end();
+assert.equal(staticEntries.length, 1);
+assert.equal(staticEntries[0].brokerKey, brokerKey);
+assert.equal(staticEntries[0].drm, true);
+assert.equal(staticEntries[0].unsupported, true);
+var legacy = fresh('https://media.example/legacy.mpd?signature=fixture', 'TVS');
+legacy.key = brokerKey;
+var placeholder = fresh(staticEntries[0].url, 'TVS');
+assert.notEqual(parse.carryKeys([legacy], [placeholder], counter)[0], brokerKey);
+placeholder.brokerKey = brokerKey;
+assert.deepEqual(parse.carryKeys([legacy], [placeholder], counter), [brokerKey]);
+assert.equal(parse.carryKeys([legacy], [legacy, placeholder], counter), null);
+assert.equal(parse.carryKeys([legacy], [placeholder, placeholder], counter), null);
+console.log('  ✓ an enrolled Widevine reference keeps the old key and conflicting claims fail');
+
 assert.equal(parse.imageType(toBuffer([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0, 0, 0, 0, 0])), 'image/png');
 assert.equal(parse.imageType(toBuffer('<html><body></body></html>')), null);
 assert.equal(parse.safeDerivedUrl('https://l.example/a.png'), true);

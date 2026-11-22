@@ -1680,6 +1680,31 @@ function rows(cb) {
   });
 }
 
+// Only public page addresses belong here. The LG Browser owns provider sessions.
+function externalChannels() {
+  var file = path.join(stateDir, 'home-external-channels.json'), entries;
+  try {
+    var st = fs.statSync(file);
+    if (!st.isFile() || st.size > 64 * 1024) return [];
+    entries = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (e) { return []; }
+  if (!isArray(entries) || entries.length > 100) return [];
+  var seen = {};
+  return entries.reduce(function (out, entry) {
+    if (!entry || typeof entry.id !== 'string' || !/^[a-z0-9][a-z0-9-]{0,39}$/.test(entry.id) ||
+        typeof entry.name !== 'string' || !entry.name.trim() || entry.name.length > 80 ||
+        typeof entry.url !== 'string' || entry.url.length > 2048 || /\s/.test(entry.url)) return out;
+    var page = /^https:\/\/((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})(?:\/[a-z0-9._~\/-]*)?$/i.exec(entry.url);
+    if (!page || /\.(mpd|m3u8?|mp4|ts)$/i.test(entry.url)) return out;
+    var id = 'external:' + entry.id;
+    if (seen[id]) return out;
+    seen[id] = true;
+    var logo = typeof entry.logo === 'string' && cardIconNames().indexOf(entry.logo) !== -1 ? cardIconUrl(entry.logo) : null;
+    out.push({ id: id, name: entry.name.trim(), url: entry.url, logo: logo, group: page[1] });
+    return out;
+  }, []);
+}
+
 function build(c, apps, devs, chans, recs, tv) {
   var appList = byUse(apps || []);
   var appIds = appList.map(function (a) { return a.id; }).concat([LG_HOME_TILE]);
@@ -1722,6 +1747,9 @@ function build(c, apps, devs, chans, recs, tv) {
     channels: picked,
     recommended: cards,
     iptv: tv || [],
+    externalChannels: externalChannels().map(function (channel) {
+      return { id: channel.id, name: channel.name, logo: channel.logo, group: channel.group, external: true };
+    }),
     iptvStatus: iptvModule ? iptvModule.rowStatus() : null,
     order: order,
     // recommended: false while the row is off, null when the TV gave no list.
@@ -2146,13 +2174,20 @@ function openInternetTv(cb) {
 }
 
 /*
- * Opens a tile: { kind: 'app'|'dev'|'ch'|'lg', id }. Only what the catalogue
+ * Opens a tile: { kind, id }. Only what the catalogue
  * lists can be opened, so this is not a way to launch anything at all. A
  * device opens its HDMI input with LG's CEC selection parameters where known.
  */
 function open(body, cb) {
   var kind = body && body.kind;
   var id = body && typeof body.id === 'string' ? body.id : '';
+  if (kind === 'external') {
+    var channels = externalChannels();
+    for (var i = 0; i < channels.length; i++) {
+      if (channels[i].id === id) return launch(BROWSER_APP, { target: channels[i].url }, opened('app', BROWSER_APP, cb));
+    }
+    return cb({ ok: false, error: msg('srv.home.unknownTile', 'that is not on Glasshouse Home') });
+  }
   console.log('home: open ' + kind + ' ' + id);
   // Only the view opens tiles: asked to, it is up, whether or not it beat first.
   beats++;
@@ -2235,7 +2270,7 @@ function open(body, cb) {
       cb({ ok: r.ok, error: r.error });
     });
   }
-  cb({ ok: false, error: 'kind must be app, dev, ch, iptv, rec or lg' });
+  cb({ ok: false, error: 'kind must be app, dev, ch, iptv, external, rec or lg' });
 }
 
 // A tile's callback that first records it as opened, if it opened.

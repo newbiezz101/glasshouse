@@ -39,6 +39,14 @@ var crypto = require('crypto');
 var lineupLib = require('./iptv-lineup');
 var memory = require('./iptv-memory');
 var timeshift = require('./iptv-timeshift');
+var drm = require('./iptv-drm');
+var providerSessions = require('./iptv-provider');
+var playbackProvider = process.env.GLASSHOUSE_DEV_MOCK_SOOKA === '1' ? providerSessions.mock() : null;
+var providerSession = playbackProvider ? providerSessions.create(playbackProvider, { trace: function (event, reason) {
+  console.log('iptv: mock session ' + event + ' ' + reason);
+} }) : null;
+var drmEndpoints = {};
+var drmBrokerAuth = {};
 var http = require('http');
 var urlLib = require('url');
 var toBuffer = require('./util').toBuffer;
@@ -196,6 +204,9 @@ function loadState() {
   var c = readSmall(file('config.json'), MB);
   config = { playlists: c && isArray(c.playlists) ? c.playlists.filter(validStored) : [] };
   if (c && c.timeshift === true) config.timeshift = true;
+  var endpoints = readSmall(file('drm-endpoints.json'), 64 * 1024);
+  drmEndpoints = endpoints && typeof endpoints === 'object' && !isArray(endpoints) ? endpoints : {};
+  drmBrokerAuth = drm.readBrokerAuth(file('drm-broker-auth.json'));
   selection = lineupLib.normalise(readSmall(file('selection.json'), 4 * MB));
   current = {};
   cache = { meta: {}, added: {}, nownext: {}, groups: {} };
@@ -246,7 +257,14 @@ function lineupChanged() {
 var undoStack = [];
 var UNDO_MAX = 20;
 
+function drmEndpoint(pl, key) {
+  var id = pl + ':' + key;
+  var endpoint = Object.prototype.hasOwnProperty.call(drmEndpoints, id) ? drmEndpoints[id] : null;
+  return drm.httpsUrl(endpoint) ? endpoint : null;
+}
+
 var lineupCtx = {
+  drmPlayable: drmEndpoint,
   added: function (pl) { return cache.added[pl] || null; },
   hasPlaylist: function (pl) { return !!playlist(pl); },
   // Its channels were read for a selection: one it did not find is missing, not waiting.
@@ -567,6 +585,14 @@ function makeJob(type, p) {
   if (type === 'playlist') {
     job.source = sourceOf(p);
     job.prev = cur.snap ? path.join(plDir(p.id), cur.snap) : null;
+    if (p.kind === 'm3u') {
+      // The playlist can claim only keys enrolled for this playlist. The worker needs no endpoint or credential.
+      var prefixId = p.id + ':';
+      job.brokerKeys = Object.keys(drmEndpoints).filter(function (id) {
+        return id.indexOf(prefixId) === 0 && /^m[0-9a-f]{12}$/.test(id.slice(prefixId.length)) &&
+          drmEndpoint(p.id, id.slice(prefixId.length));
+      }).map(function (id) { return id.slice(prefixId.length); });
+    }
   } else if (type === 'select') {
     if (!cur.snap) return null;
     job.snap = path.join(plDir(p.id), cur.snap);
@@ -1037,6 +1063,7 @@ function itemOf(c) {
   if (c.renamed) { item.renamed = true; item.provName = c.provName; }
   if (c.missing) item.missing = true;
   if (c.pending) item.pending = true;
+  if (c.drm) item.drm = true;
   if (c.unplayable) item.unplayable = c.unplayable;
   if (c.dupe) item.dupe = c.dupe;
   return item;
@@ -1044,16 +1071,53 @@ function itemOf(c) {
 
 // The Internet TV row's tiles: the favourites, in their order.
 function rowItems() {
-  return getLineup().favourites.map(itemOf);
+  return getLineup().favourites.map(itemOf).concat(providerItems());
+}
+
+function providerItems() {
+  if (!playbackProvider) return [];
+  var channels = getLineup().channels;
+  var first = channels.length ? channels[channels.length - 1].number + 1 : 1;
+  var count = playbackProvider.channels.length;
+  // The remote accepts four digits. A section near the end can leave a gap earlier.
+  if (first + count - 1 > 9999) {
+    first = 1;
+    channels.forEach(function (channel) {
+      if (channel.number >= first && channel.number < first + count) first = channel.number + 1;
+    });
+  }
+  return playbackProvider.channels.map(function (entry, i) {
+    var id = playbackProvider.id;
+    return { id: id + ':' + entry.key, pl: id, key: entry.key, sid: id,
+      name: entry.name, group: playbackProvider.name, number: String(first + i), provider: true };
+  });
+}
+
+function providerAction(body, reply) {
+  if (!providerSession || !body || typeof body.id !== 'string' || !/^[a-z0-9]{1,80}$/.test(body.id)) {
+    return reply({ ok: false, code: 'unavailable' });
+  }
+  if (body.action === 'close') {
+    providerSession.close(body.id, body.reason);
+    return reply({ ok: true });
+  }
+  if (body.action === 'renew') return providerSession.renew(body.id, reply);
+  if (body.action === 'open' && body.pl === playbackProvider.id &&
+      playbackProvider.channels.some(function (c) { return c.key === body.key; })) {
+    timeshift.release(null);
+    return providerSession.open(body.id, body.key, reply);
+  }
+  reply({ ok: false, code: 'unavailable' });
 }
 
 /*
  * The whole lineup, for the player, its channel list and the guide on Home,
  * and the dashboards' editors: sections in order and every channel, numbered.
  */
-function lineupDoc() {
+function lineupDoc(homeView) {
   var lu = getLineup();
-  return {
+  var providers = homeView ? providerItems() : [];
+  var doc = {
     ok: true, revision: lineupRevision, cut: lu.cut, max: lineupLib.LIMITS.lineup, maxFavourites: lineupLib.LIMITS.favourites, undo: undoStack.length,
     sections: lu.sections.map(function (s) {
       var p = s.pl ? playlist(s.pl) : null;
@@ -1063,15 +1127,21 @@ function lineupDoc() {
       if (s.cut) out.cut = true;
       return out;
     }),
-    channels: lu.channels.map(itemOf),
+    channels: lu.channels.map(itemOf).concat(providers),
     favourites: lu.favourites.map(function (c) { return c.id; })
   };
+  if (providers.length) {
+    doc.sections.push({ id: playbackProvider.id, kind: 'pick', name: playbackProvider.name, from: 0, start: Number(providers[0].number),
+      end: Number(providers[providers.length - 1].number), count: providers.length, state: 'ready' });
+  }
+  return doc;
 }
 
 // One line for the row's heading: refreshing, failed or refused.
 function rowStatus() {
   var lu = getLineup();
-  var out = { count: lu.favourites.length, lineup: lu.channels.length, lineupRevision: lineupRevision, playlists: config.playlists.length,
+  var providerCount = playbackProvider ? playbackProvider.channels.length : 0;
+  var out = { count: lu.favourites.length + providerCount, lineup: lu.channels.length + providerCount, lineupRevision: lineupRevision, playlists: config.playlists.length,
     label: null, state: null, since: null, timeshift: config.timeshift === true };
   var used = {};
   lu.channels.forEach(function (c) { used[c.pl] = true; });
@@ -1319,6 +1389,7 @@ function markAdded(id, list) {
   var lu = getLineup();
   (list || []).forEach(function (c) {
     c.pl = id;
+    if (drmEndpoint(id, c.key)) c.widevine = true;
     var l = lu.byId[id + ':' + c.key];
     c.added = !!l;
     if (l) { c.number = String(l.number); c.sid = l.sid; if (l.fav) c.fav = true; if (l.renamed) c.lineupName = l.name; }
@@ -1499,6 +1570,7 @@ function fetchText(url, cb) {
 
 /* Whether a channel that would not play is protected; cb({ ok, protected }). */
 function checkStream(id, key, cb) {
+  if (drmEndpoint(id, key)) return cb({ ok: true, protected: false });
   var s = streamUrl(id, key);
   if (!s) return cb({ ok: true, protected: false });
   var at = id + ':' + key;
@@ -1644,6 +1716,18 @@ function relayStream(id, key, req, res) {
  * too; any other channel's play ends it. cb(stream or null).
  */
 function playUrl(id, key, full, cb) {
+  var channel = getLineup().byId[id + ':' + key];
+  if (channel && channel.drm && !channel.missing && !channel.pending) {
+    var at = id + ':' + key;
+    if (full) playing = at;
+    timeshift.release(at);
+    var endpoint = drmEndpoint(id, key);
+    var token = drmBrokerAuth && (Object.prototype.hasOwnProperty.call(drmBrokerAuth, endpoint) ? drmBrokerAuth[endpoint] : undefined);
+    return drm.resolve(endpoint, function (stream, result) {
+      streamEvent({ event: 'drm-broker', pl: id, key: key, full: full, why: result.why, http: result.http });
+      cb(stream);
+    }, token);
+  }
   var s = streamUrl(id, key);
   if (!s) return cb(null);
   var owner = playlist(id);
@@ -1695,7 +1779,7 @@ function nowPlaying() {
   for (var i = 0; list && i < list.length; i++) {
     if (list[i][0] <= t && list[i][1] > t) prog = { title: list[i][2], start: list[i][0], end: list[i][1] };
   }
-  return { id: playing, name: name, pl: pl, logo: (a && a.logo) || null, programme: prog, at: t, pausable: config.timeshift === true };
+  return { id: playing, name: name, pl: pl, logo: (a && a.logo) || null, programme: prog, at: t, pausable: config.timeshift === true && !(l && l.drm) };
 }
 
 /*
@@ -1793,6 +1877,7 @@ function setOutput(body) {
  */
 var EVENTS_PER_HOUR = 120;
 var EVENT_FIELDS = ['why', 'after', 'lostFor', 'still', 'ahead', 'gap', 'wait', 'tries', 'code', 'state', 'net', 'size', 'dropped', 'format'];
+var DRM_EVENT_NUMBERS = ['http', 'category', 'severity', 'netCode', 'request', 'secure', 'mse', 'eme'];
 var events = { hour: 0, count: 0 };
 function streamEvent(body) {
   var name = body && str(body.event, 20);
@@ -1807,6 +1892,15 @@ function streamEvent(body) {
     if (typeof v === 'number' && isFinite(v)) parts.push(k + '=' + Math.round(v * 10) / 10);
     else if (typeof v === 'string' && /^[0-9A-Za-z._-]{1,20}$/.test(v)) parts.push(k + '=' + v);
   });
+  if (name.indexOf('drm-') === 0) {
+    if (typeof body.stage === 'string' && /^(shaka-init|shaka-attach|manifest|eme|license|license-update|stream-load|video-play)$/.test(body.stage)) {
+      parts.push('stage=' + body.stage);
+    }
+    DRM_EVENT_NUMBERS.forEach(function (k) {
+      var value = body[k];
+      if (typeof value === 'number' && isFinite(value)) parts.push(k + '=' + value);
+    });
+  }
   console.log(parts.join(' '));
   return { ok: true };
 }
@@ -1868,6 +1962,7 @@ function start() {
 
 function stop() {
   started = false;
+  if (providerSession) providerSession.close();
   clearTimeout(catchupTimer);
   clearInterval(tickTimer);
   clearInterval(gcTimer);
@@ -1898,6 +1993,8 @@ module.exports = {
   setSelection: setSelection,
   setLineup: setLineup,
   lineup: lineupDoc,
+  providerAction: providerAction,
+  providerMockEnabled: function () { return !!playbackProvider; },
   // The row as Home's arrange mode left it: a favourite left out is unstarred.
   setOrder: function (ids) { setLineup({ action: 'favourites', ids: ids }, function () {}); },
   rowItems: rowItems,

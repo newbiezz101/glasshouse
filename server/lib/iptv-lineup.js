@@ -250,7 +250,8 @@ function compute(sel, ctx) {
     if (favs[id]) c.fav = true;
     if (a && a.logo) c.logo = a.logo;
     if (a && a.dupe) c.dupe = a.dupe;
-    if (a && (a.headers || a.drm || a.unsupported)) c.unplayable = a.drm ? 'drm' : a.headers ? 'headers' : 'format';
+    if (a && ctx.drmPlayable && ctx.drmPlayable(pl, key)) c.drm = true;
+    else if (a && (a.headers || a.drm || a.unsupported)) c.unplayable = a.drm ? 'drm' : a.headers ? 'headers' : 'format';
     if (!ctx.hasPlaylist(pl)) c.missing = true;
     else if (!a) {
       if (added && ctx.selCurrent(pl) && (added.missing || []).indexOf(key) !== -1) c.missing = true;

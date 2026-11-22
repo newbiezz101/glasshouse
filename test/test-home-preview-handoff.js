@@ -46,6 +46,7 @@ function setup(wallLoaded) {
   var pv = el(), wall = el(), els = { pvVideo: pv, preview: el(), now: el() };
   if (wallLoaded) wall.attrs.src = 'http://media.example/coast.mov';
   var env = {
+    window: { homeDrm: { stop: function () {}, afterRelease: function (fn) { fn(); }, holdingVideo: function () { return false; } } },
     document: { createElement: function () { return el(); } },
     wallVideoEl: wall, wallChoice: 'video', unloads: 0, walls: 0, blanks: 0,
     setTimeout: function (fn, ms) { timers.push({ fn: fn, ms: ms || 0 }); return timers.length; },

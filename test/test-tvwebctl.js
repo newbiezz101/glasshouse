@@ -42,6 +42,7 @@ env.TVWEB_WATCHPID = path.join(dir, 'tvwebwatch.pid');
 env.TVWEB_BEAT = path.join(dir, 'tvweb.beat');
 env.TVWEB_RESTARTS = RESTARTS;
 env.TVWEB_NODE = process.execPath;
+env.NODE_EXTRA_CA_CERTS = path.join(dir, 'caller-ca.pem');
 env.TVWEB_CHECK = '2';
 env.TVWEB_STALE = '4';
 env.TVWEB_STARTUP = '0';
@@ -105,6 +106,10 @@ mode('beat');
 ctl('start');
 waitFor('the server and its heartbeat', function () { return alive(serverPid()) && read(env.TVWEB_BEAT); }, 10000, function () {
   var first = serverPid();
+  var serverEnv = read('/proc/' + first + '/environ').split('\0');
+  if (serverEnv.indexOf('NODE_EXTRA_CA_CERTS=' + env.NODE_EXTRA_CA_CERTS) === -1) {
+    return finish(1, 'the server did not inherit the caller\'s extra CA bundle');
+  }
 
   // 0. A second start leaves the running server as the only one
   ctl('start');

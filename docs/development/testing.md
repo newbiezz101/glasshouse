@@ -574,6 +574,39 @@ never records a preview, an HLS channel or without a USB stick.
 It is skipped where there is no curl. `test-iptv-drm.js` checks which HLS keys the TV's player cannot use,
 and the resolving of a master playlist's first variant.
 
+`test-iptv-parse.js` checks static Widevine references, key carry-over and
+conflicting claims. `test-iptv.js` refreshes a selected and starred channel from
+a signed manifest entry to a static reference, checks the saved selection,
+and exercises both an authorized broker tune and an unenrolled reference.
+
+`test-home.js` checks that external channel shortcuts open configured HTTPS
+pages through the LG Browser on mocked webOS 7 and 9 and keep the addresses
+out of the Home catalogue. `test-home-external-channels.js` checks row
+placement, preview release, activation by ID and preservation of IPTV tuning.
+
+`test-iptv-widevine.js` checks private broker config validation, successful
+Bearer authentication, unauthenticated requests, HTTP 401 and redirect
+rejection. It checks that diagnostics omit credentials and signed URLs, and
+that the browser adapter sends grant headers only on license requests and
+releases the decoder on a channel switch.
+
+`test-iptv-provider.js` checks the development flag, loopback session
+routes, rapid tuning, late-grant disposal, timeout, renewal failure,
+concurrency refusal and cleanup. `test-home-provider.js` exercises request
+abort, stale responses, renewal and the existing channel and number keys.
+With the mock flag enabled, `iptv: mock session` logs the lifecycle event
+and reason. `released back` confirms explicit release and `released
+lease-expired` confirms the fallback cleanup.
+
+`test-iptv-broker-tls.js` uses an OpenSSL-generated certificate and a local
+HTTPS broker. A fresh Node process trusts the certificate via
+`NODE_EXTRA_CA_CERTS`, obtains a grant with the correct Bearer credential,
+and gets HTTP 401 for wrong or absent credentials. A client without the
+private CA cannot send the Bearer header, even with the global TLS
+verification override set to zero. Run it with each target Node binary. It
+requires OpenSSL and Node 7.3 or later. The watchdog suite also checks that
+`tvwebctl` passes a caller-supplied CA bundle to its child process.
+
 `test-iptv-timeshift.js` runs the recording for pausing live TV: the real
 worker records a local provider's MPEG-TS packets through curl into a folder
 standing in for a USB stick, with 20-packet chunks and a 5-chunk buffer, and
@@ -674,6 +707,10 @@ provider leaving the chosen provider's groups in place.
 With **Preview in the tile** on, the browser check verifies the IPTV preview
 fills its tile, opens at full-screen size and returns without reopening the
 stream, and leaves the hidden rows when the guide opens.
+`test/test-iptv-widevine.js` checks grant validation, license header scoping and
+video ownership during canceled tunes, and redaction of nested Shaka license
+errors. Actual Widevine decoding and media
+resource reuse require the C4. [Isolated C4 test](iptv-widevine.md#isolated-c4-test)
 The TV app's manager check opens the lineup through the Home tab with
 Glasshouse Home enabled in its API fixture, then uses the remote keys.
 The audio route checks use a readable stream for request bodies, including

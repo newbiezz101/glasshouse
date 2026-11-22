@@ -1,5 +1,6 @@
 .DS_Store
 server/config*.json
+drm-broker-auth.json
 *.log
 .log/
 .tvweb_httpd

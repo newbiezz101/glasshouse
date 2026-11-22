@@ -1860,7 +1860,7 @@ function tvGroupRows() {
   r.push({ label: t('home.tvm.hide', 'Hide this group'), value: '', act: 'tvHide', key: g.name, press: t('tv.tvm.hidePress', 'Press OK to hide it from these lists'),
            hint: t('tv.tvm.hideHint', 'For the groups never watched: other countries, films, adult. Shown again from the browser dashboard.') });
   g.list.forEach(function (c) {
-    var id = tvm.pl + ':' + c.key, l = inLineup[id], off = c.headers || c.drm || c.unsupported;
+    var id = tvm.pl + ':' + c.key, l = inLineup[id], off = !c.widevine && (c.headers || c.drm || c.unsupported);
     r.push({ label: (l ? l.number + '  ' : '') + c.name, value: l ? t('tv.tvm.inLineup', 'In the lineup') : off ? t('home.tvm.unplayable', 'Can’t be played here') : '',
              cls: l ? 'on' : '', act: off && !l ? null : 'tvToggle', key: id, on: !!l,
              channel: { pl: tvm.pl, key: c.key, name: c.name, group: c.group },

@@ -503,6 +503,49 @@ step('saved web pages are apps of their own, opened in the browser at their addr
   });
 });
 
+step('external channels on webOS 7 and 9 expose tile metadata and open only configured browser pages', function (done) {
+  var file = path.join(dir, 'home-external-channels.json');
+  var address = 'https://sooka.my/live-video/channel/415SnQt4cuQftXr3P3foN4';
+  var watch = 'https://sooka.my/watch/channel/2hqTgUj0rZD36zT4BLVPZl';
+  var external = [{ id: 'live', name: 'Sooka Live', url: address, logo: 'sooka' }, { id: 'watch', name: 'Sooka Watch', url: watch }];
+  ['http://sooka.my/watch', 'https://sooka.my/watch?token=test', 'https://sooka.my/watch#test',
+    'https://user:pass@sooka.my/watch', 'https://sooka.my/live.mpd', 'https://sooka.my\\@test.example/watch']
+    .forEach(function (url, i) { external.push({ id: 'invalid-' + i, name: 'Invalid', url: url }); });
+  var icons = path.join(dir, 'home-icons');
+  var versions = ['7', '9.2.2'];
+  function check() {
+    var version = versions.shift();
+    if (!version) {
+      fs.unlinkSync(path.join(icons, 'sooka.png'));
+      fs.unlinkSync(file);
+      return done();
+    }
+    start(null, { webosVersion: version });
+    fs.writeFileSync(file, JSON.stringify(external));
+    fs.mkdirSync(icons);
+    fs.writeFileSync(path.join(icons, 'sooka.png'), '');
+    home.catalogue(function (c) {
+      assert.deepEqual(c.externalChannels.map(function (tile) { return tile.id; }), ['external:live', 'external:watch']);
+      assert.strictEqual(c.externalChannels[0].name, 'Sooka Live');
+      assert(/^\/api\/home\/card-icon\?name=sooka&v=/.test(c.externalChannels[0].logo));
+      assert.strictEqual(c.externalChannels[1].logo, null);
+      assert.strictEqual(JSON.stringify(c).indexOf(address), -1);
+      assert.strictEqual(JSON.stringify(c).indexOf(watch), -1);
+      var before = tv.launches.length;
+      home.open({ kind: 'external', id: 'external:invalid-1', url: address }, function (r) {
+        assert.strictEqual(r.ok, false);
+        assert.strictEqual(tv.launches.length, before);
+        home.open({ kind: 'external', id: 'external:live', url: 'https://other.example/' }, function (opened) {
+          assert.strictEqual(opened.ok, true);
+          assert.deepEqual(tv.launches.pop(), { id: 'com.webos.app.browser', params: { target: address } });
+          check();
+        });
+      });
+    });
+  }
+  check();
+});
+
 step('the saved layout keeps its order, drops what has gone and appends what is new', function (done) {
   start({ order: { app: ['cdp-30', 'gone.app', 'netflix'], dev: [], ch: [] }, hidden: { app: [], dev: [], ch: [] } });
   home.catalogue(function (c) {

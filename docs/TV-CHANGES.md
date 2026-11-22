@@ -223,6 +223,28 @@ provider: to read the playlist each night and its guide every six hours, the
 added channels' logos, and the stream of a channel while Glasshouse Home
 plays it. When a channel won't play, the server reads that stream's playlist,
 and its first variant's, once an hour at most, to see whether it is protected.
+For an enrolled Widevine channel, the server contacts the configured entitlement
+endpoint on each tune or reconnect. An optional private
+`/var/lib/tvweb/iptv/drm-broker-auth.json` supplies a Bearer credential only to
+the matched endpoint. Home uses the grant in memory to request a
+license and plays the stream through its existing video element. The log
+records each playback stage, broker outcome and numeric Shaka errors.
+At startup the server uses a caller-supplied `NODE_EXTRA_CA_CERTS` bundle,
+or the readable `/var/lib/tvweb/broker-lan.crt` if the variable is unset.
+An M3U can reference the enrolled channel by key without publishing a signed
+manifest or license details in the playlist.
+[Widevine endpoint setup](development/iptv-widevine.md)
+
+When `/var/lib/tvweb/home-external-channels.json` contains streaming
+shortcuts, Glasshouse Home shows them in the Internet TV row. Selecting one
+opens the configured public page in the LG Browser through Application
+Manager. The browser handles the provider's session and playback. Logos
+come from the TV's existing local Home icon directory.
+[Streaming website shortcut setup](dashboard/home.md#streaming-website-shortcuts)
+
+The development-only mock IPTV provider adds numbered lineup entries and
+serves a packaged synthetic clip to the local Home view. Its session API
+is loopback-only and keeps session handles in memory.
 
 With Glasshouse Home's **Weather** set to **From the internet**, the server
 connects to Open-Meteo: `geocoding-api.open-meteo.com` for each place search on
