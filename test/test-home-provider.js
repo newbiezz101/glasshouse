@@ -4,18 +4,20 @@ var assert = require('assert');
 var fs = require('fs');
 var path = require('path');
 var page = fs.readFileSync(path.join(__dirname, '../server/assets/home.html'), 'utf8');
-var begin = page.indexOf('  var providerTune = ');
-var end = page.indexOf('  function attachTvStream', begin);
+// The Internet TV player, provider tunes included, is home-iptv.js.
+var player = fs.readFileSync(path.join(__dirname, '../server/assets/home-iptv.js'), 'utf8');
+var begin = player.indexOf('    var providerTune = ');
+var end = player.indexOf('    function attachTvStream', begin);
 assert(begin > 0 && end > begin);
 var calls = [], states = [], attached = [], renewTimer = null;
-var session = new Function('postJson', 'document', 'navigator', 'window', 'attachTvStream', 'setTimeout', 'clearTimeout',
-  page.slice(begin, end) + 'return { open: openProviderTune, close: closeProviderTune };'
-)(function (url, body, cb) {
+var session = new Function('deps', 'PROVIDER_URL', 'afterDrmRelease', 'document', 'navigator', 'window', 'attachTvStream', 'setTimeout', 'clearTimeout',
+  player.slice(begin, end) + 'return { open: openProviderTune, close: closeProviderTune };'
+)({ postJson: function (url, body, cb) {
   assert.equal(url, '/api/iptv/provider');
   var call = { body: body, cb: cb, aborted: false };
   calls.push(call);
   return { abort: function () { call.aborted = true; } };
-}, { hidden: false }, {}, { homeDrm: { afterRelease: function (done) { done(); } } },
+} }, '/api/iptv/provider', function (done) { done(); }, { hidden: false }, {}, {},
 function (gen, say, stream) { attached.push(stream); },
 function (fn) { renewTimer = fn; return 1; },
 function () { renewTimer = null; });
@@ -78,10 +80,10 @@ assert.equal(lineup.open, false);
 assert.deepEqual(calls, ['release', 'Mock Sooka', 'release', 'AlHijrah', 'release', 'Mock Sooka', 'back']);
 console.log('Provider channels use the IPTV channel and number keys and release on Back.');
 
-var endedStart = page.indexOf('    v.onended = function () {', page.indexOf('  function attachTvStream'));
-var endedEnd = page.indexOf('    // An error rather than a stall', endedStart);
+var endedStart = player.indexOf('      v.onended = function () {', player.indexOf('    function attachTvStream'));
+var endedEnd = player.indexOf('      // An error rather than a stall', endedStart);
 assert(endedStart > 0 && endedEnd > endedStart);
-var installEnded = new Function('v', 'r', 'tvStream', 'lost', 'var gen = 1;\n' + page.slice(endedStart, endedEnd));
+var installEnded = new Function('v', 'r', 'tvStream', 'lost', 'var gen = 1;\n' + player.slice(endedStart, endedEnd));
 var loops = [], video = {
   load: function () { loops.push('load'); },
   play: function () { loops.push('play'); }

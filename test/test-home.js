@@ -225,6 +225,7 @@ function luna(uri, p, cb) {
       { id: 'com.webos.app.hdmi1', title: 'HDMI 1', lptype: 'bookmark' }
     ];
     if (tv.newApp) r.launchPoints.push({ id: 'new.app', title: 'New', icon: '/x/new.png' });
+    if (tv.haBarApp) r.launchPoints.push({ id: 'com.tvweb.habar', title: 'Home Assistant Bar', icon: '/x/habar.png' });
     // As a B8 (webOS 4.4.3) lists AirPlay's tile: a bookmark of its app.
     if (tv.airplayBookmark) r.launchPoints.push({ id: 'airplay', launchPointId: '1001', lptype: 'bookmark', title: 'AirPlay', icon: '/x/airplay.png' });
     // Saved web pages as a C2 (webOS 9.2.2) lists them: bookmarks of the browser.
@@ -253,6 +254,10 @@ function luna(uri, p, cb) {
     if (tv.focusedWindows) r.focusedWindowInfo = copy(tv.focusedWindows);
   } else if (uri === 'com.webos.service.utp.boot/getLastChannelId') {
     r.channelId = tv.lastChannel;
+  } else if (uri === 'com.webos.service.apiadapter/tv/getChannelCurrentProgramInfo') {
+    tv.guideReads = (tv.guideReads || 0) + 1;
+    var show = tv.programmes && tv.programmes[p.channelId];
+    if (show) { r.programName = show.title; r.startTime = show.start; r.endTime = show.end; }
   } else if (uri === 'com.webos.service.attachedstoragemanager/listDevices') {
     if (tv.attachedDevices) r.devices = copy(tv.attachedDevices);
   }
@@ -278,7 +283,7 @@ function start(file, opts) {
   freshTv();
   if (file) fs.writeFileSync(path.join(dir, 'home.json'), JSON.stringify(file));
   var o = { luna: luna, liveState: liveState, stateDir: dir, webosVersion: '9.2.2', samrescan: samrescan,
-            wakeSettleMs: 1500, takeoverDir: stageDir, lgHomeDir: appDir, procDir: procDir, exec: exec, kill: kill,
+            wakeSettleMs: 1500, revalidateDelayMs: 0, takeoverDir: stageDir, lgHomeDir: appDir, procDir: procDir, exec: exec, kill: kill,
             lgLayoutDir: layoutDir, checkpointDirs: [checkpointDir],
             installApp: function (action, cb) {
               if (action === 'install') tv.oldAppInstalled = true;
@@ -318,6 +323,13 @@ function until(check, ms, fn) {
 var steps = [];
 var shard = require('./shard');
 function step(name, fn) { steps.push({ name: name, fn: fn }); }
+
+// A list past its time to live is answered as it was and read again behind
+// the reply; the stub TV answers on the next tick, so by setImmediate the
+// read is in and the next catalogue has it.
+function catalogueAfterRead(cb) {
+  home.catalogue(function () { setImmediate(function () { home.catalogue(cb); }); });
+}
 function next() {
   if (!next.picked) { steps = shard.pick(steps); next.picked = true; }
   var s = steps.shift();
@@ -685,6 +697,259 @@ step('device tiles use LG\'s CEC selection contract, or open the port without a 
   })();
 });
 
+step('the catalogue\'s rev holds for the same rows, moves with the layout, and not with a programme boundary', function (done) {
+  var tvRevision = 1;
+  start(null, { iptv: {
+    rowItems: function () { return []; }, rowStatus: function () { return null; },
+    hasPlaylists: function () { return false; }, revision: function () { return tvRevision; }
+  } });
+  home.catalogueReply(function (first) {
+    assert.ok(first.ok && first.rev, 'a rev is given');
+    home.catalogueReply(function (again) {
+      assert.strictEqual(again.rev, first.rev, 'the same rows, the same rev');
+      tvRevision++;
+      home.catalogueReply(function (boundary) {
+        assert.strictEqual(boundary.rev, first.rev, 'an IPTV programme boundary leaves the rev');
+        assert.notStrictEqual(boundary.layoutVersion, first.layoutVersion, 'though the view is told to look');
+        home.setLayout({ order: { app: ['cdp-30', 'netflix'] } }, function (r) {
+          assert.ok(r.ok, r.error);
+          home.catalogueReply(function (moved) {
+            assert.notStrictEqual(moved.rev, first.rev, 'a new order is a new rev');
+            done();
+          });
+        });
+      });
+    });
+  });
+});
+
+step('a list past its time is answered at once and read behind; a failed read keeps it', function (done) {
+  var now = 1000, failing = false, calls = [];
+  start(null, { now: function () { return now; }, luna: function (uri, p, cb) {
+    calls.push(uri);
+    if (failing && uri === 'com.webos.applicationManager/listLaunchPoints') return process.nextTick(function () { cb(null); });
+    luna(uri, p, cb);
+  } });
+  home.catalogue(function (first) {
+    assert.ok(first.apps.length, 'the first read is waited for');
+    calls = [];
+    home.catalogue(function () {
+      assert.deepEqual(calls, [], 'inside its time, nothing is read');
+      failing = true;
+      now += 60000;
+      home.catalogue(function (stale) {
+        assert.deepEqual(stale.apps, first.apps, 'past it, the list as it was, at once');
+        setImmediate(function () {
+          assert.ok(calls.indexOf('com.webos.applicationManager/listLaunchPoints') !== -1, 'and read again behind');
+          home.catalogue(function (kept) {
+            assert.deepEqual(kept.apps, first.apps, 'a failed read keeps the list');
+            done();
+          });
+        });
+      });
+    });
+  });
+});
+
+step('an input with no signal is marked on a copy, so the saved list does not change at each read', function (done) {
+  var now = 1000;
+  start(null, { now: function () { return now; }, hdmiSignal: function (cb) { cb({ 3: { powered: false, locked: false } }); } });
+  tv.devices = [{ id: 'HDMI_3', label: 'HDMI 3', hdmiPlugIn: true, subList: [] }];
+  home.catalogueReply(function (first) {
+    assert.strictEqual(first.devices.filter(function (d) { return d.id === 'hdmi3'; })[0].noSignal, true);
+    var version = first.layoutVersion;
+    now += 60000;
+    home.catalogueReply(function () {
+      setImmediate(function () {
+        home.catalogueReply(function (later) {
+          assert.strictEqual(later.layoutVersion, version, 'the view is not reloaded');
+          assert.strictEqual(later.rev, first.rev);
+          var saved = fs.readFileSync(path.join(dir, 'home-lists.json'), 'utf8');
+          assert.strictEqual(saved.indexOf('noSignal'), -1, 'nothing of it is saved');
+          done();
+        });
+      });
+    });
+  });
+});
+
+step('media servers listed in a new order are the same list, and do not reload the view', function (done) {
+  var now = 1000;
+  start(null, { now: function () { return now; } });
+  var a = { deviceType: 'dms', deviceId: 'RINCON_A', deviceName: 'Sonos A' };
+  var b = { deviceType: 'dms', deviceId: 'RINCON_B', deviceName: 'Sonos B' };
+  tv.attachedDevices = [a, b];
+  home.catalogue(function () {
+    var version = home.layoutVersion();
+    tv.attachedDevices = [b, a];
+    now += 60000;
+    catalogueAfterRead(function () {
+      assert.strictEqual(home.layoutVersion(), version);
+      done();
+    });
+  });
+});
+
+step('the guide is answered from its last read until a programme in it ends', function (done) {
+  // 13:00 to 13:30 and 13:30 to 14:00 UTC, as getChannelCurrentProgramInfo writes them.
+  var now = Date.UTC(2026, 10, 26, 13, 10);
+  start({ channels: ['1_1'] }, { now: function () { return now; } });
+  tv.programmes = { '1_1': { title: 'News', start: '2026,11,26,13,00,00', end: '2026,11,26,13,30,00' } };
+  home.guide(function (first) {
+    assert.strictEqual(first['1_1'][0].title, 'News');
+    var reads = tv.guideReads;
+    now += 61000;
+    tv.programmes['1_1'].title = 'News at One';
+    home.guide(function (stale) {
+      assert.strictEqual(stale['1_1'][0].title, 'News', 'past its minute, the last read at once');
+      setImmediate(function () {
+        assert.strictEqual(tv.guideReads, reads + 1, 'and read again behind it');
+        // Past 13:30 with the last read's programme over: waited for, not answered empty.
+        tv.programmes['1_1'] = { title: 'Quiz', start: '2026,11,26,13,30,00', end: '2026,11,26,14,00,00' };
+        now = Date.UTC(2026, 10, 26, 13, 31);
+        home.guide(function (after) {
+          assert.ok(after['1_1'] && after['1_1'][0].title === 'Quiz', 'a programme that ended is read again before the reply');
+          done();
+        });
+      });
+    });
+  });
+});
+
+step('a guide read with a channel showing nothing is read again before the next reply', function (done) {
+  var now = Date.UTC(2026, 10, 26, 13, 10);
+  start({ channels: ['1_1', '1_2'] }, { now: function () { return now; } });
+  tv.programmes = { '1_1': { title: 'News', start: '2026,11,26,13,00,00', end: '2026,11,26,13,30,00' } };
+  home.guide(function (first) {
+    assert.ok(!first['1_2'], 'LG had nothing on for 1_2');
+    tv.programmes['1_2'] = { title: 'Film', start: '2026,11,26,13,00,00', end: '2026,11,26,15,00,00' };
+    now += 61000;
+    home.guide(function (next) {
+      assert.ok(next['1_2'] && next['1_2'][0].title === 'Film', 'waited for, as LG has it now');
+      done();
+    });
+  });
+});
+
+step('a list that changed in a read behind a reply has the view reload, the channels too', function (done) {
+  var now = 1000;
+  start(null, { now: function () { return now; } });
+  tv.channels = ['1_1'];
+  home.catalogue(function () {
+    var before = home.beat().layoutVersion;
+    tv.channels = ['1_1', '1_2'];
+    now += 600001;
+    home.catalogue(function () {
+      until(function () { return home.beat().layoutVersion !== before; }, 2000, function () {
+        assert.notStrictEqual(home.beat().layoutVersion, before, 'the view is told to look');
+        done();
+      });
+    });
+  });
+});
+
+step('a refused read of the last channel is not kept as no channel', function (done) {
+  var refuse = true, reads = 0;
+  start(null, { luna: function (uri, p, cb) {
+    if (uri !== 'com.webos.service.utp.boot/getLastChannelId') return luna(uri, p, cb);
+    reads++;
+    if (refuse) return process.nextTick(function () { cb({ returnValue: false }); });
+    luna(uri, p, cb);
+  } });
+  tv.channels = ['1_1'];
+  tv.lastChannel = '1_1';
+  home.catalogue(function () {
+    refuse = false;
+    home.catalogue(function (second) {
+      assert.strictEqual(reads, 2, 'read again');
+      assert.strictEqual(second.devices.filter(function (d) { return d.tuner; })[0].channel.id, '1_1');
+      done();
+    });
+  });
+});
+
+step('a guide read started before channels changed does not answer or overwrite the new channel list', function (done) {
+  var now = Date.UTC(2026, 10, 26, 13, 10), held = null;
+  start({ channels: ['1_1'] }, { now: function () { return now; }, luna: function (uri, p, cb) {
+    if (uri === 'com.webos.service.apiadapter/tv/getChannelCurrentProgramInfo' && p.channelId === '1_1' && held === 'hold') {
+      held = function () { luna(uri, p, cb); };
+      return;
+    }
+    luna(uri, p, cb);
+  } });
+  tv.programmes = {
+    '1_1': { title: 'News', start: '2026,11,26,13,00,00', end: '2026,11,26,13,30,00' },
+    '1_2': { title: 'Film', start: '2026,11,26,13,00,00', end: '2026,11,26,15,00,00' }
+  };
+  held = 'hold';
+  home.guide(function () {});
+  home.setLayout({ channels: ['1_1', '1_2'] }, function (r) {
+    assert.ok(r.ok, r.error);
+    home.guide(function (g) {
+      assert.ok(g['1_1'] && g['1_2'] && g['1_2'][0].title === 'Film', 'new channel is included, not coalesced onto the old read');
+      var finish = held;
+      held = null;
+      finish();
+      setImmediate(function () {
+        home.guide(function (after) {
+          assert.ok(after['1_2'] && after['1_2'][0].title === 'Film', 'finishing the old read did not overwrite the new cache');
+          done();
+        });
+      });
+    });
+  });
+});
+
+step('a last-channel read started before Live TV left does not stand for the channel left on', function (done) {
+  var held = null;
+  start(null, { luna: function (uri, p, cb) {
+    if (uri === 'com.webos.service.utp.boot/getLastChannelId' && held === 'hold') {
+      held = function () { cb({ returnValue: true, channelId: '1_1' }); };
+      return;
+    }
+    luna(uri, p, cb);
+  } });
+  tv.channels = ['1_1', '1_2'];
+  tv.lastChannel = '1_1';
+  foreground('com.webos.app.livetv');
+  held = 'hold';
+  home.catalogue(function () {});
+  until(function () { return typeof held === 'function'; }, 1000, function () {
+    tv.lastChannel = '1_2';
+    foreground('com.webos.app.home');
+    var finishStale = held;
+    held = null;
+    finishStale();
+    home.catalogue(function (after) {
+      assert.strictEqual(after.devices.filter(function (d) { return d.tuner; })[0].channel.id, '1_2', 'stale read did not poison the cache');
+      done();
+    });
+  });
+});
+
+step('the channel Live TV was on is read once, and afresh while Live TV is in front', function (done) {
+  var reads = 0;
+  start(null, { luna: function (uri, p, cb) {
+    if (uri === 'com.webos.service.utp.boot/getLastChannelId') reads++;
+    luna(uri, p, cb);
+  } });
+  tv.channels = ['1_1', '1_2'];
+  tv.lastChannel = '1_2';
+  home.catalogue(function (first) {
+    var tuner = first.devices.filter(function (d) { return d.tuner; })[0];
+    assert.strictEqual(tuner.channel.id, '1_2');
+    home.catalogue(function () {
+      assert.strictEqual(reads, 1, 'behind Home, the last read stands');
+      foreground('com.webos.app.livetv');
+      tv.lastChannel = '1_1';
+      home.catalogue(function (inLive) {
+        assert.strictEqual(inLive.devices.filter(function (d) { return d.tuner; })[0].channel.id, '1_1', 'in Live TV, read afresh');
+        done();
+      });
+    });
+  });
+});
+
 // An Xbox's tile drawn as the port, before eim listed the console on it (#1462).
 step('a port that gains a CEC device redraws the view, and its old tile still opens the port', function (done) {
   var now = 1000;
@@ -697,7 +962,7 @@ step('a port that gains a CEC device redraws the view, and its old tile still op
     tv.devices = [{ id: 'HDMI_4', label: 'XBOX Game Console', hdmiPlugIn: true,
                     subList: [{ id: 'SIMPLINK', depth: 1, osdName: 'XBOX', uniqueId: 4 }] }];
     now += 60000;
-    home.catalogue(function (after) {
+    catalogueAfterRead(function (after) {
       assert.deepEqual(after.devices.map(function (d) { return d.id; }), ['hdmi4:xbox']);
       assert.notStrictEqual(home.layoutVersion(), version, 'the view is told to draw its tiles again');
       // The tile still on screen opens the port, with the console chosen.
@@ -745,7 +1010,7 @@ step('an input keeps its hiding, place and name whether the TV lists its device 
     // Off the list again, the port's tile has them back.
     tv.devices = plain;
     now += 60000;
-    home.catalogue(function (back) {
+    catalogueAfterRead(function (back) {
       assert.deepEqual(back.order.dev, ['hdmi4', 'hdmi1']);
       assert.deepEqual(home.layout().hidden.dev, ['hdmi4']);
       assert.strictEqual(back.devices.filter(function (d) { return d.id === 'hdmi4'; })[0].name, 'Xbox One', 'with its new name');
@@ -754,7 +1019,7 @@ step('an input keeps its hiding, place and name whether the TV lists its device 
         { id: 'SIMPLINK', depth: 1, osdName: 'Receiver', uniqueId: 5 },
         { id: 'SIMPLINK', depth: 2, osdName: 'XBOX', uniqueId: 4 }] }];
       now += 60000;
-      home.catalogue(function () {
+      catalogueAfterRead(function () {
         assert.deepEqual(home.layout().hidden.dev, ['hdmi4'], 'neither device takes the port\'s hiding');
         done();
       });
@@ -831,14 +1096,14 @@ step('the LG Home tile can be hidden, and unknown rows are dropped', function (d
   start(null);
   home.setLayout({ hidden: { app: ['lg-home', 'netflix'] }, rows: ['ch', 'bogus'] }, function (r) {
     assert.deepEqual(r.layout.hidden.app, ['lg-home', 'netflix']);
-    assert.deepEqual(r.layout.rows, ['ch', 'app', 'rec', 'dev', 'iptv']);
+    assert.deepEqual(r.layout.rows, ['ch', 'app', 'rec', 'dev', 'iptv', 'ha']);
     done();
   });
 });
 
 step('a layout saved before the Recommended row gets it under Apps', function (done) {
   start({ rows: ['dev', 'app', 'ch'] });
-  assert.deepEqual(home.layout().rows, ['dev', 'app', 'rec', 'ch', 'iptv']);
+  assert.deepEqual(home.layout().rows, ['dev', 'app', 'rec', 'ch', 'iptv', 'ha']);
   done();
 });
 
@@ -951,7 +1216,7 @@ function startRecent(cb) {
   // Opened while the rows are in their own order: nothing is recorded.
   at('netflix');
   home.setLayout({ sort: { app: 'recent', dev: 'recent', ch: 'recent', bogus: 'recent' } }, function (r) {
-    assert.deepEqual(r.layout.sort, { app: 'recent', dev: 'recent', ch: 'recent', rec: 'custom', iptv: 'custom' });
+    assert.deepEqual(r.layout.sort, { app: 'recent', dev: 'recent', ch: 'recent', rec: 'custom', iptv: 'custom', ha: 'custom' });
     cb();
   });
 }
@@ -1005,7 +1270,7 @@ step('a device\'s own tile counts for that device, and a row back in its own ord
           // Inputs held the only records, so the file goes with them.
           assert.ok(!fs.existsSync(path.join(dir, 'home-recent.json')), 'a row back in its own order forgets what was opened');
           home.setLayout({ reset: true }, function (r) {
-            assert.deepEqual(r.layout.sort, { app: 'custom', dev: 'custom', ch: 'custom', rec: 'custom', iptv: 'custom' });
+            assert.deepEqual(r.layout.sort, { app: 'custom', dev: 'custom', ch: 'custom', rec: 'custom', iptv: 'custom', ha: 'custom' });
             done();
           });
         });
@@ -2040,6 +2305,46 @@ step('on webOS 5 and 6, a close while another app starts, the TV switches off or
   });
 });
 
+/*
+ * A C1 (webOS 6.5.3) with the eARC Volume Overlay: a transparent app whose
+ * window is _WEBOS_WINDOW_TYPE_OVERLAY, launched over the app in front on each
+ * volume key. sam sent "foreground" for it with that window type, then
+ * "close" when it timed out, and left the app underneath on screen.
+ */
+step('on webOS 5 and 6, an overlay closing over the app in front opens nothing', function (done) {
+  var subs = [];
+  function FakeSub(uri, payload, appId, handlers) { this.uri = uri; this.handlers = handlers || {}; subs.push(this); }
+  FakeSub.prototype.start = function () { this.started = true; };
+  FakeSub.prototype.stop = function () { this.started = false; };
+  function life(id, ev, windowType) {
+    subs.filter(function (s) { return s.started && /getAppLifeEvents/.test(s.uri); })
+      .forEach(function (s) { s.handlers.message({ appId: id, event: ev, reason: 'undefined', windowType: windowType }); });
+  }
+  start(null, {
+    webosVersion: '6.5.3',
+    lgHomeSettleMs: 40,
+    Subscription: FakeSub,
+    allowExperimental: function () { return true; },
+    installApp: function (action, cb) { tv.oldAppInstalled = true; cb({ ok: true }); },
+    setHomeKey: function (id, cb) { cb({ ok: true }); },
+    injectKey: function (code, cb) { if (cb) cb(true); }
+  });
+  home.enable(function (r) {
+    assert.ok(r.ok, r.error);
+    foreground('netflix');
+    life('netflix', 'foreground', '_WEBOS_WINDOW_TYPE_CARD');
+    tv.launched = [];
+    life('volume.overlay', 'launch');
+    life('volume.overlay', 'foreground', '_WEBOS_WINDOW_TYPE_OVERLAY');
+    life('volume.overlay', 'close');
+    life('volume.overlay', 'stop');
+    assert.deepEqual(tv.launched, [], 'the app under the overlay stays in front');
+    life('netflix', 'close');
+    assert.ok(tv.launched.length > 0, 'the app under it closing still opens Glasshouse Home');
+    home.disable(function () { done(); });
+  });
+});
+
 step('a switch-on that cannot give the Home key to the app removes the app it installed', function (done) {
   var actions = [];
   start(null, {
@@ -2501,11 +2806,11 @@ step('the default port stages the page at 8080', function (done) {
   });
 });
 
-step('webOS 2, untried, runs it standalone with the Home press read from the remote, as webOS 3', function (done) {
+step('webOS 2 runs it standalone with the Home press read from the remote, as webOS 3', function (done) {
   start(null, { webosVersion: '2.2.3' });
   home.status(function (st) {
     assert.strictEqual(st.supported.ok, true);
-    assert.strictEqual(st.supported.untried, true);
+    assert.strictEqual(st.supported.untried, undefined);
     assert.strictEqual(st.supported.standalone, true);
     assert.strictEqual(st.supported.previewOptions, false);
     done();
@@ -3501,11 +3806,13 @@ step('a view that stops beating in standby is left alone', function (done) {
   start(null);
   home.enable(function () {
     foreground(LG_HOME);
-    home.beat();
+    assert.strictEqual(home.beat().screenOff, false, 'awake before standby');
     power(false);
+    assert.strictEqual(home.beat().screenOff, true, 'heartbeat flags standby even after powerChanged already ran');
     wait(10500, function () {
       assert.deepEqual(tv.launched, []);
       power(true);
+      assert.strictEqual(home.beat().screenOff, false, 'cleared again on wake');
       home.disable(function () { done(); });
     });
   });
@@ -3651,6 +3958,155 @@ step('the weather Home Assistant pushes is kept across a restart, capped, hidden
       home.init(lastInit);
       assert.strictEqual(home.layout().weather, 'off', 'and saved');
       done();
+    });
+  });
+});
+
+step('the info lines Home Assistant pushes are capped, kept across a restart and cleared by an empty push', function (done) {
+  start({ enabled: false, info: 'ha' }, { mqttOn: function () { return true; } });
+  home.setHomeInfo('not json');
+  home.setHomeInfo('{"label":"one"}');
+  assert.deepEqual(home.beat().info, [], 'nothing shown from a push that is not a list');
+  var long = new Array(60).join('x');
+  home.setHomeInfo(JSON.stringify([
+    { icon: 'mdi:trash-can', label: '  Bin   1 ', value: 'in 4 days' },
+    { icon: 'mail', label: long, value: 2 },
+    { label: '', value: '' },
+    { label: 'c' }, { label: 'd' }, { label: 'e' }
+  ]));
+  var lines = home.beat().info;
+  assert.strictEqual(lines.length, 4, 'four at most, empty ones left out');
+  assert.deepEqual(lines[0], { icon: 'trash-can', label: 'Bin 1', value: 'in 4 days' }, 'mdi: dropped, spaces folded');
+  assert.strictEqual(lines[1].label.length, 32, 'labels capped');
+  assert.strictEqual(lines[1].value, '2', 'a number shown as text');
+  home.init(lastInit);
+  home.info(function (r) {
+    assert.strictEqual(r.lines.length, 4, 'kept across a restart');
+    home.setHomeInfo('{"items":[{"label":"Post","value":"Friday"}]}');
+    assert.deepEqual(home.beat().info, [{ icon: '', label: 'Post', value: 'Friday' }], 'a list under items is read too');
+    home.setHomeInfo('');
+    assert.deepEqual(home.beat().info, [], 'an empty push clears them');
+    home.init(lastInit);
+    assert.deepEqual(home.beat().info, [], 'and they stay cleared after a restart');
+    done();
+  });
+});
+
+step('lines from entities chosen on the dashboard are read through Home Assistant, at most every 30 seconds, and kept when a read fails', function (done) {
+  var clock = Date.now();
+  var reads = [];
+  var answer = {
+    'sensor.bin_1': { state: 'on 25-Nov-2026', attributes: { friendly_name: 'Bin 1', next_date: '2026-11-25T00:00:00+01:00', icon: 'mdi:trash-can' } },
+    'sensor.visc': { state: '14.58', attributes: { friendly_name: 'Viscaria', unit_of_measurement: 'SEK', device_class: 'monetary' } }
+  };
+  var ha = {
+    configured: function () { return true; },
+    readMany: function (ids, cb) {
+      reads.push(ids.slice());
+      var out = {};
+      ids.forEach(function (id) { if (answer[id]) out[id] = answer[id]; });
+      cb({ ok: true, entities: out, errors: {} });
+    }
+  };
+  var mqtt = true;
+  start(null, { now: function () { return clock; }, haEntity: ha, mqttOn: function () { return mqtt; } });
+  assert.strictEqual(home.layout().info, 'entities', 'entities unless chosen otherwise');
+  home.setLayout({ infoLines: [
+    { entity: 'sensor.bin_1', attribute: 'next_date', label: 'Bin 1', before: 'collected' },
+    { entity: 'SENSOR.VISC' },
+    { entity: 'not an entity' },
+    { entity: 'sensor.a' }, { entity: 'sensor.b' }, { entity: 'sensor.c' }
+  ] }, function (r) {
+    assert.strictEqual(r.layout.infoLines.length, 4, 'four at most, a malformed one left out');
+    assert.strictEqual(r.layout.infoLines[1].entity, 'sensor.visc', 'lower-cased');
+    home.info(function (i1) {
+      assert.deepEqual(reads, [['sensor.bin_1', 'sensor.visc', 'sensor.a', 'sensor.b']]);
+      var lines = i1.lines.length ? i1.lines : home.beat().info;
+      assert.deepEqual(lines[0], { icon: 'trash-can', label: 'Bin 1', before: 'collected', v: '2026-11-25T00:00:00+01:00', unit: '' }, 'the attribute, without a unit');
+      assert.deepEqual(lines[1], { icon: 'cash', label: 'Viscaria', before: '', v: '14.58', unit: 'SEK' }, 'its name and unit, an icon from its class');
+      assert.strictEqual(lines[2].v, '', 'an entity Home Assistant does not have reads empty');
+      home.info(function () {});
+      assert.strictEqual(reads.length, 1, 'not read again within 30 seconds');
+      clock += 31000;
+      answer = {};
+      home.info(function () {});
+      assert.strictEqual(reads.length, 2, 'read again after 30 seconds');
+      assert.strictEqual(home.beat().info[1].v, '14.58', 'a failed read keeps the line as it was');
+      home.setLayout({ info: 'off' }, function () {
+        assert.deepEqual(home.beat().info, [], 'off shows none');
+        home.setLayout({ info: 'ha' }, function () {
+          home.setHomeInfo(JSON.stringify([{ label: 'Pushed', value: 'x' }]));
+          assert.strictEqual(home.beat().info[0].label, 'Pushed', 'Home Assistant\'s pushes shown while chosen');
+          mqtt = false;
+          assert.deepEqual(home.beat().info, [], 'not once MQTT is no longer set up');
+          home.status(function (st) {
+            assert.deepEqual(st.haLines, { api: true, mqtt: false }, 'the dashboard is told which sources can work');
+            done();
+          });
+        });
+      });
+    });
+  });
+});
+
+step('the board: off unless chosen, or a board Home Assistant pushes while MQTT is set up', function (done) {
+  var clock = Date.now();
+  var mqtt = true;
+  start(null, { now: function () { return clock; }, mqttOn: function () { return mqtt; } });
+  assert.strictEqual(home.layout().board, 'off', 'off unless chosen');
+  assert.strictEqual(home.normalise({ board: 'scores' }).board, 'off', 'no other source');
+  assert.strictEqual(home.layout().news, false, 'the news strip is off unless chosen');
+  assert.deepEqual(home.normalise({ news: true, newsFeeds: [{ url: 'https://svt.example/rss', name: 'SVT' }, { url: 'nope' }] }).newsFeeds,
+    [{ url: 'https://svt.example/rss', name: 'SVT' }], 'only http and https feeds');
+  assert.strictEqual(home.beat().news, null, 'no headlines with the strip off');
+  assert.strictEqual(home.layout().boardStrip, false, 'the board stays beside the lines unless chosen');
+  assert.strictEqual(home.normalise({ boardStrip: 'yes' }).boardStrip, false);
+  assert.strictEqual(home.normalise({ boardStrip: true }).boardStrip, true);
+  assert.strictEqual(home.layout().newsSpeed, 'slow', 'slow unless chosen');
+  assert.strictEqual(home.normalise({ newsSpeed: 'warp' }).newsSpeed, 'slow');
+  assert.strictEqual(home.normalise({ newsSpeed: 'fast' }).newsSpeed, 'normal', 'fast is no longer offered');
+  assert.strictEqual(home.layout().newsStyle, 'flip', 'one headline at a time unless chosen');
+  assert.strictEqual(home.normalise({ newsStyle: 'scroll' }).newsStyle, 'scroll');
+  assert.strictEqual(home.newsFlipMs(), 8000, 'each headline for 8 s at the slow speed');
+  assert.strictEqual(home.newsSpeed(), 60, 'pixels a second for the News screen saver');
+  home.setLayout({ board: 'ha' }, function () {
+    var lines = [];
+    for (var i = 0; i < 25; i++) lines.push({ label: 'Team ' + i, value: "67'" });
+    home.setHomeBoard(JSON.stringify({ title: 'Football today', minutes: 10, lines: lines }));
+    var pushed = home.beat().board;
+    assert.strictEqual(pushed.title, 'Football today');
+    assert.strictEqual(pushed.lines.length, 20, 'twenty at most');
+    mqtt = false;
+    assert.strictEqual(home.beat().board, null, 'not shown once MQTT is not set up');
+    mqtt = true;
+    clock += 10 * 60000 + 1000;
+    assert.strictEqual(home.beat().board, null, 'a pushed board goes once its minutes are up');
+    home.setHomeBoard(JSON.stringify({ title: 'x', lines: [] }));
+    home.setHomeBoard('');
+    assert.strictEqual(home.beat().board, null, 'an empty push takes it away');
+    done();
+  });
+});
+
+step('the news strip: the headlines as last read, with the strip on and feeds given', function (done) {
+  var refreshed = [];
+  var newsFake = {
+    refresh: function (feeds) { refreshed.push(feeds.length); },
+    cached: function (feeds) { return { ok: true, items: [{ source: 'SVT', title: 'Rubrik' }], feeds: feeds }; }
+  };
+  start(null, { news: newsFake });
+  assert.strictEqual(home.beat().news, null, 'off');
+  home.setLayout({ news: true }, function () {
+    assert.strictEqual(home.beat().news, null, 'on, but no feeds');
+    home.setLayout({ newsFeeds: [{ url: 'https://svt.example/rss', name: '' }] }, function (r) {
+      assert.deepEqual(r.layout.newsFeeds, [{ url: 'https://svt.example/rss', name: '' }]);
+      assert.deepEqual(home.beat().news, [{ source: 'SVT', title: 'Rubrik' }]);
+      assert.deepEqual(home.newsFeeds(), [{ url: 'https://svt.example/rss', name: '' }], 'shared with the News screen saver');
+      home.info(function (i) {
+        assert.deepEqual(i.news, [{ source: 'SVT', title: 'Rubrik' }]);
+        assert.ok(refreshed.length >= 1, 'feeds due a read are fetched');
+        done();
+      });
     });
   });
 });
@@ -4065,6 +4521,7 @@ step('apps take card icons from the folder by title, or the one chosen, and the 
       assert.strictEqual(r.layout.appCards, true);
       assert.strictEqual(r.layout.focusPulse, true);
       assert.strictEqual(r.layout.navSound, 'off', 'only a sound Home has');
+      assert.strictEqual(r.layout.pointerSound, 'off', 'the pointer follows the keys until chosen');
       assert.strictEqual(fs.existsSync(home.navSoundFile('click').path), true, 'the click ships with Glasshouse');
       assert.strictEqual(fs.existsSync(home.navSoundFile('rollover').path), true);
       assert.strictEqual(home.navSoundFile('own'), null, 'no own sound until one is put on the TV');
@@ -4168,6 +4625,67 @@ step('custom appNames rename apps in the catalogue and last opened, and clear ba
             assert.strictEqual(nf2.title, 'Netflix');
             assert.strictEqual(nf2.defaultTitle, undefined);
             done();
+          });
+        });
+      });
+    });
+  });
+});
+
+step('Home Assistant bar shortcut and Home row stay opt-in and follow HA bar availability', function (done) {
+  var haAvail = false, haSyncs = 0, haAppInstalls = 0;
+  var mockHaBar = {
+    available: function () { return haAvail; },
+    listConfig: function () { return { entities: haAvail ? [{ id: 'light.desk', label: 'Desk' }] : [] }; },
+    sync: function () { haSyncs++; }
+  };
+  start(null, {
+    haBar: mockHaBar,
+    ensureHaBarApp: function () { haAppInstalls++; }
+  });
+  tv.haBarApp = true;
+  assert.strictEqual(home.lastCardApp(), '');
+  foreground('com.webos.app.hdmi2');
+  foreground('com.tvweb.homebar');
+  foreground('com.tvweb.habar');
+  foreground('com.webos.app.screensaver');
+  foreground('com.webos.app.home');
+  assert.strictEqual(home.lastCardApp(), 'com.webos.app.hdmi2', 'lastCardApp keeps the last real card app and skips Home/overlays');
+  assert.strictEqual(home.layout().haRow, false);
+  assert.strictEqual(home.layout().haBarInHomeBar, false);
+  assert.strictEqual(home.haBarInHomeBar(), false);
+  home.status(function (stOff) {
+    assert.strictEqual(stOff.haBarAvailable, false);
+    assert.strictEqual(stOff.haBarCount, 0);
+    home.catalogue(function (cOff) {
+      assert.strictEqual(cOff.apps.some(function (a) { return a.id === 'com.tvweb.habar'; }), false,
+        'Home Assistant bar app is excluded from Home Apps catalogue');
+      assert.strictEqual(cOff.haBarAvailable, false);
+      assert.strictEqual(cOff.haBarCount, 0);
+      assert.strictEqual(cOff.haBar, false);
+
+      haAvail = true;
+      home.status(function (stOn) {
+        assert.strictEqual(stOn.haBarAvailable, true);
+        assert.strictEqual(stOn.haBarCount, 1);
+        home.setLayout({ hiddenRows: ['ha'], haRow: true, haBarInHomeBar: true }, function (r) {
+          assert.strictEqual(r.ok, true);
+          assert.strictEqual(r.layout.haRow, true);
+          assert.strictEqual(r.layout.haBarInHomeBar, true);
+          assert.deepEqual(r.layout.hiddenRows, []);
+          assert.strictEqual(home.haBarInHomeBar(), true);
+          assert.strictEqual(haAppInstalls, 1, 'enabling shortcut installs habar-app');
+          assert.strictEqual(haSyncs, 1, 'enabling shortcut syncs habar preload');
+          home.catalogue(function (cOn) {
+            assert.strictEqual(cOn.haBarAvailable, true);
+            assert.strictEqual(cOn.haBarCount, 1);
+            assert.strictEqual(cOn.haBar, true);
+            haAvail = false;
+            home.catalogue(function (cGone) {
+              assert.strictEqual(cGone.haBarAvailable, false);
+              assert.strictEqual(cGone.haBar, false);
+              done();
+            });
           });
         });
       });

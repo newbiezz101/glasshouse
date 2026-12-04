@@ -24,6 +24,13 @@ const FLAT = Object.fromEntries(ROWS.map(r => [r.k, !!r.flat]));
  * use, so amber means "worth a look" rather than "business as usual".
  */
 var TEMP_WARN = 75, TEMP_CRIT = 85;
+// The picture mode's name in the page's language. mode is the server's
+// English; the list of modes carries the translated label.
+function picModeName(pic) {
+  const m = (pic.modes || []).find(x => x.value === pic.mode_raw);
+  return (m && m.label) || pic.mode || '';
+}
+
 function thermal(deg) {
   if (deg >= TEMP_CRIT) return 'var(--red)';
   if (deg >= TEMP_WARN) return 'var(--cand)';
@@ -290,6 +297,8 @@ async function tick() {
     const r = await fetch(api('/api/stats'), { cache: 'no-store' });
     if (!r.ok) throw new Error(r.status === 401 ? t('common.unauthorised', 'Unauthorised \u2014 token missing or wrong') : 'HTTP ' + r.status);
     const d = await r.json();
+    // A soundbar fault must not mark the whole dashboard offline.
+    try { soundbarTVPlayback(d); } catch (err) { console.error(err); }
     q('panels').classList.remove('stale');
     if (!errTimer) {
       q('offline').hidden = true;
@@ -436,7 +445,7 @@ async function tick() {
         q('tl-cur').textContent = st === 'off' ? t('common.off', 'Off') : t('ctl.sleep.minutes', '{n} min', { n: st });
       }
 
-      q('ds-cur').textContent = pic.mode || '';
+      q('ds-cur').textContent = picModeName(pic);
       if (q('snd-cur')) q('snd-cur').textContent = d.audio_output || '';
     }
 
@@ -459,7 +468,8 @@ async function tick() {
       drClass = /dolby/i.test(dr) ? 'dv' : /hdr/i.test(dr) ? 'hdr' : 'sdr';
     }
     const drBadge = dr ? `<span class="stream-tag ${drClass}">${esc(dr)}</span>` : '';
-    const modeBadge = pic.mode ? `<span class="stream-mode">${esc(pic.mode)}</span>` : '';
+    const modeName = picModeName(pic);
+    const modeBadge = modeName ? `<span class="stream-mode">${esc(modeName)}</span>` : '';
     const resStr = d.signal ? esc(d.signal) : '';
     lastInputNames = d.inputs || {};
 
@@ -701,7 +711,10 @@ async function tick() {
     if (!ambientAvailable && activeTab === 'ambient') showTab('control');
 
     const ssOnInput = /^hdmi[1-4]$/.test(d.app || '') || d.app === 'livetv';
-    refuseScreensaver(q('btn_ss'), ssOnInput ? SS_ONLY_IN_APPS : '');
+    // In standby, with the screen off or during pixel compensation the TV
+    // refuses ("Invalid State change Request"), so the buttons say why first.
+    const ssTvOff = isStandby || isScreenOff || isComp;
+    refuseScreensaver(q('btn_ss'), ssTvOff && !d.screenSaver ? SS_TV_OFF : ssOnInput ? SS_ONLY_IN_APPS : '');
     /* Same control on the Screensaver tab, where it says which way it will go:
        there is one command and the TV decides, so the label follows the TV. */
     if (q('ss-toggle')) {
@@ -716,6 +729,7 @@ async function tick() {
       refuseScreensaver(q('ss-toggle'),
         !ssWritable ? t('common.controlsOff', 'Controls are disabled in config.json.')
         : ssSwitching ? SS_SWITCHING
+        : (ssTvOff && !ssOn) ? SS_TV_OFF
         : ssBlocked ? ssBlocked
         : (ssOnInput && !ssOn) ? SS_ONLY_IN_APPS : '');
     }
@@ -740,7 +754,8 @@ async function tick() {
         for (let b of box.querySelectorAll('button')) {
           const isCur = b.id.replace('pm_', '') === curPm;
           b.classList.toggle('on', isCur);
-          if (isCur && pmLeased && q('picmode-lbl')) q('picmode-lbl').textContent = b.textContent.toUpperCase();
+          // The button carries the mode's name in the page's language.
+          if (isCur && q('picmode-lbl')) q('picmode-lbl').textContent = b.textContent.toUpperCase();
         }
       }
 

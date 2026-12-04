@@ -468,12 +468,17 @@ function createMockRes(cb) {
   var script = scripts[1];
   assert.ok(script.indexOf('const K = (() => {') < script.indexOf('startPolling();'), 'core.js first, main.js last');
 
+  // As Git for Windows checks it out.
+  var crlf = routes.inlineUI(html.replace(/\r?\n/g, '\r\n'));
+  assert.ok(crlf, 'a page with CR LF line ends');
+  assert.strictEqual(crlf.indexOf('/assets/ui/'), -1, 'is put inline too, leaving no part to fetch');
+
   gone = 'ui/game.js';
   assert.strictEqual(routes.inlineUI(html), null, 'a missing part means no page');
   assert.ok(routes.missingAssetsPage().indexOf('<code>ui/game.js</code> was not found') !== -1,
             'and the missing-assets page names it');
 
-  console.log('  ✓ inlineUI puts the stylesheet and scripts back inline, and names a missing one');
+  console.log('  ✓ inlineUI puts the stylesheet and scripts back inline, CR LF or not, and names a missing one');
 })();
 
 // 6. Route Dispatching via handleRequest
@@ -1614,6 +1619,100 @@ function createMockRes(cb) {
       }));
     }));
   }));
+})();
+
+// The question app's routes: from the TV only, the question read with its
+// token, the answer a JSON POST, worded in the TV's language.
+(function testAskRoutes() {
+  var asked = [];
+  routes.init({
+    config: { allowControl: true, token: 'secret', web: { enabled: true } },
+    clock: { hour12: function () { return false; }, qtLocale: function () { return 'sv_SE'; } },
+    ask: {
+      current: function (token) { asked.push(['current', token]); return token === 'abc' ? { seq: 1, title: 'Q', options: [] } : null; },
+      answer: function (token, choice, how) { asked.push(['answer', token, choice, how]); return token === 'abc'; },
+      progressFor: function (token) { return token === 'abc' ? { title: 'Updating', step: 2, steps: 4, state: 'working' } : null; }
+    }
+  });
+  routes.handleRequest(createMockReq({ url: '/api/ask/current?token=abc', remoteAddress: '192.168.1.50' }), createMockRes(function (r) {
+    assert.ok(r.statusCode === 401 || r.statusCode === 403, 'not from the network');
+  }));
+  routes.handleRequest(createMockReq({ url: '/api/ask/current?token=abc' }), createMockRes(function (r) {
+    assert.strictEqual(r.statusCode, 200);
+    assert.strictEqual(JSON.parse(r.body).question.title, 'Q');
+  }));
+  routes.handleRequest(createMockReq({ url: '/api/ask/answer?token=abc&choice=yes' }), createMockRes(function (r) {
+    assert.strictEqual(r.statusCode, 405, 'an answer is not taken from a GET');
+  }));
+  var post = createMockReq({ url: '/api/ask/answer', method: 'POST', headers: { 'content-type': 'text/plain' } });
+  routes.handleRequest(post, createMockRes(function (r) {
+    assert.strictEqual(r.statusCode, 415, 'a simple content type is refused');
+  }));
+  post = createMockReq({ url: '/api/ask/answer', method: 'POST', headers: { 'content-type': 'application/json' } });
+  var answered = null;
+  routes.handleRequest(post, createMockRes(function (r) { answered = JSON.parse(r.body); }));
+  post.emit('data', JSON.stringify({ token: 'abc', choice: 'yes' }));
+  post.emit('end');
+  assert.deepEqual(answered, { ok: true, taken: true, progress: true }, 'the answer says the card follows what it set going');
+  assert.deepEqual(asked, [['current', 'abc'], ['answer', 'abc', 'yes', '']]);
+  routes.handleRequest(createMockReq({ url: '/api/ask/progress?token=abc' }), createMockRes(function (r) {
+    assert.strictEqual(r.statusCode, 200);
+    assert.strictEqual(JSON.parse(r.body).progress.step, 2);
+  }));
+  routes.handleRequest(createMockReq({ url: '/api/ask/progress?token=zzz' }), createMockRes(function (r) {
+    assert.strictEqual(JSON.parse(r.body).progress, null, 'another token reads nothing');
+  }));
+  routes.handleRequest(createMockReq({ url: '/api/ask/progress?token=abc', remoteAddress: '192.168.1.50' }), createMockRes(function (r) {
+    assert.ok(r.statusCode === 401 || r.statusCode === 403, 'progress is not read from the network');
+  }));
+  console.log('  ✓ the question app reads with its token, answers with a JSON POST and follows the answer, from the TV only');
+})();
+
+// Switching from Glasshouse Bar to Glasshouse Home: on takeover TVs, Glasshouse
+// Home takes com.webos.app.home's place before the Home key returns to it.
+(function testHomeEnableFromBarOrder() {
+  var seq = [], barEnabled = true, standalone = false, barDisableOk = true;
+  routes.init({
+    config: { allowControl: true, token: '', web: { enabled: true } },
+    homebar: {
+      enabled: function () { return barEnabled; },
+      disable: function (cb) {
+        seq.push('bar.disable');
+        if (barDisableOk) barEnabled = false;
+        cb(barDisableOk ? { ok: true } : { ok: false, error: 'key stuck' });
+      }
+    },
+    home: {
+      isStandalone: function () { return standalone; },
+      enable: function (cb) { seq.push('home.enable'); cb({ ok: true }); },
+      disable: function (cb) { seq.push('home.disable'); cb({ ok: true }); }
+    }
+  });
+  function postEnable(cb) {
+    var post = createMockReq({ url: '/api/home/enable', method: 'POST', headers: { 'content-type': 'application/json' } });
+    var got = null;
+    routes.handleRequest(post, createMockRes(function (r) { got = JSON.parse(r.body); cb(r.statusCode, got); }));
+    post.emit('data', '{}');
+    post.emit('end');
+  }
+  postEnable(function (code, body) {
+    assert.strictEqual(code, 200);
+    assert.strictEqual(body.ok, true);
+    assert.deepEqual(seq, ['home.enable', 'bar.disable'], 'takeover enables Glasshouse Home before handing back the Home key');
+    seq = []; barEnabled = true; barDisableOk = false;
+    postEnable(function (code2, body2) {
+      assert.strictEqual(code2, 400);
+      assert.strictEqual(body2.ok, false);
+      assert.deepEqual(seq, ['home.enable', 'bar.disable', 'home.disable'], 'rolls back Glasshouse Home if Bar key restore fails');
+      seq = []; barEnabled = true; barDisableOk = true; standalone = true;
+      postEnable(function (code3, body3) {
+        assert.strictEqual(code3, 200);
+        assert.strictEqual(body3.ok, true);
+        assert.deepEqual(seq, ['bar.disable', 'home.enable'], 'standalone disables Bar before setting standalone Home key');
+        console.log('  ✓ /api/home/enable swaps launcher order cleanly for takeover vs standalone');
+      });
+    });
+  });
 })();
 
 console.log('ALL test-routes.js assertions passed!');

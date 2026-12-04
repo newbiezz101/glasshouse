@@ -7,17 +7,21 @@
  * the page shows and the screen is on, and not while the source says a game
  * is playing (ALLM), so a game's frames are left alone, nor while PicCap or
  * Hue Sync is capturing the screen itself. LG's Game picture mode alone does
- * not stop it: a computer is often shown in it for its low latency. Given up
- * for the visit after three failed reads.
+ * not stop it: a computer is often shown in it for its low latency. After
+ * three failed reads in a row, such as while the server restarts for an
+ * update, it fades and asks every 30 s instead, and comes back by itself.
  */
 const GLOW_KEY = 'glasshouse.glow';
 const GLOW_MS = 3000;
+const GLOW_RETRY_MS = 30000;
 let glowWanted = false;   // this browser's choice
 let glowAllowedHere = false;   // the Server tab's
 let glowTimer = null;
 let glowFails = 0;
 let glowGame = false;
 let glowReady = false;
+// What is capturing the screen in the glow's place, 'piccap' or 'huesync', or ''.
+let glowBusy = '';
 
 try {
   // ?glow=1 and ?glow=0 still switch it, for a link or a kiosk.
@@ -43,20 +47,29 @@ function glowSetup() {
   return true;
 }
 
-function glowActive() { return glowWanted && glowAllowedHere && glowFails < 3; }
+function glowActive() { return glowWanted && glowAllowedHere; }
 
 function glowRender() {
   const btn = q('glow-toggle');
   if (btn) {
     btn.hidden = !glowAllowedHere || !(window.CSS && CSS.registerProperty);
     btn.setAttribute('aria-pressed', glowWanted ? 'true' : 'false');
-    const label = glowWanted ? t('glow.toggleOff', 'Screen glow: on (click to switch off)') : t('glow.toggleOn', 'Screen glow: off (click to light the page from the TV’s screen)');
+    const label = glowWanted && glowBusy ? (glowBusy === 'huesync'
+      ? t('glow.toggleOffHueSync', 'Screen glow: paused while Hue Sync is capturing the screen (click to switch off)')
+      : t('glow.toggleOffPiccap', 'Screen glow: paused while PicCap is capturing the screen (click to switch off)'))
+      : glowWanted ? t('glow.toggleOff', 'Screen glow: on (click to switch off)') : t('glow.toggleOn', 'Screen glow: off (click to light the page from the TV’s screen)');
+    btn.classList.toggle('glow-paused', !!(glowWanted && glowBusy));
     btn.title = label;
     btn.setAttribute('aria-label', label);
   }
   // Preferences' Off and On, the same choice as the footer's button.
   const pref = q('nav-pref-glow');
   if (pref) pref.hidden = !glowAllowedHere || !(window.CSS && CSS.registerProperty);
+  const note = q('nav-pref-glow-note');
+  if (note) {
+    note.hidden = !(glowWanted && glowBusy);
+    note.textContent = glowWanted && glowBusy ? glowPausedText() : '';
+  }
   document.querySelectorAll('[data-glow-set]').forEach(b => {
     const on = (b.dataset.glowSet === 'on') === glowWanted;
     b.classList.toggle('on', on);
@@ -64,6 +77,20 @@ function glowRender() {
   });
   if (glowActive() && glowSetup()) document.documentElement.classList.add('glow');
   else glowFade();
+}
+
+// Why the glow is paused, where PicCap or Hue Sync is capturing the screen.
+function glowPausedText() {
+  return glowBusy === 'huesync' ? t('glow.pausedHueSync', 'Paused while Hue Sync is capturing the screen.')
+    : t('glow.pausedPiccap', 'Paused while PicCap is capturing the screen.');
+}
+
+// The capture in the glow's place, said beside its switches when it changes.
+function glowNoteBusy(busy) {
+  busy = busy === 'piccap' || busy === 'huesync' ? busy : '';
+  if (busy === glowBusy) return;
+  glowBusy = busy;
+  glowRender();
 }
 
 // From the Server tab's summary (update.js renderUpdate).
@@ -102,7 +129,7 @@ function glowSchedule(now) {
   clearTimeout(glowTimer);
   glowTimer = null;
   if (!glowActive() || document.hidden) return;
-  glowTimer = setTimeout(glowTick, now ? 0 : GLOW_MS);
+  glowTimer = setTimeout(glowTick, now ? 0 : glowFails >= 3 ? GLOW_RETRY_MS : GLOW_MS);
 }
 
 /*
@@ -133,6 +160,7 @@ async function glowTick() {
     // Switched off on the Server tab, or the TV has no capture service: the switches go.
     if (d && (d.off || d.unsupported)) { glowAllowed(false); return; }
     // PicCap or Hue Sync is capturing: no glow until it stops, and no failure.
+    glowNoteBusy(d && d.busy);
     if (d && d.busy) glowFade();
     else if (!d || !d.ok) glowFails++;
     else {
@@ -144,6 +172,6 @@ async function glowTick() {
       root.style.setProperty('--glow-r', glowRgb(d.right, a));
     }
   } catch (e) { glowFails++; }
-  if (!glowActive()) glowFade();
+  if (!glowActive() || glowFails >= 3) glowFade();
   glowSchedule();
 }
